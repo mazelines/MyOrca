@@ -170,6 +170,7 @@ function renderRuntimeBanner() {
     const conc = mcpInfo.maxConcurrency || 2;
     pillText.textContent = `stdio MCP · 병렬 ${conc}×`;
     $('footer-mcp-info').textContent = `무포트 stdio MCP · 워커 병렬 GPU 큐 (최대 동시 ${conc}건)`;
+    if ($('max-concurrency')) $('max-concurrency').value = String(conc);
   } else if (mcpInfo?.error) {
     pill.classList.add('is-error');
     pillText.textContent = 'MCP 포인터 오류';
@@ -220,6 +221,9 @@ function applyStudioState(state) {
   }
   if (state.defaultTile && !selected.length) {
     $('tile').value = String(state.defaultTile);
+  }
+  if (state.maxConcurrency && $('max-concurrency')) {
+    $('max-concurrency').value = String(state.maxConcurrency);
   }
   renderRuntimeBanner();
   if (Array.isArray(state.jobs)) {
@@ -729,6 +733,16 @@ $('copy-path').addEventListener('click', async () => {
 });
 
 $('refresh').addEventListener('click', () => refreshJobs().catch(err => toast(err.message)));
+$('max-concurrency').addEventListener('change', async event => {
+  const next = Number(event.target.value);
+  try {
+    const state = await workerRequest('settings.update', { maxConcurrency: next });
+    applyStudioState(state);
+    toast(`동시 GPU 병렬 리미트를 ${next}건으로 저장했습니다.`);
+  } catch (err) {
+    toast(`설정 저장 실패: ${err.message}`);
+  }
+});
 $('runtime-refresh').addEventListener('click', async () => {
   try {
     const state = await workerRequest('runtime.refresh');

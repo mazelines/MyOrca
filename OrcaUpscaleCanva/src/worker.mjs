@@ -320,6 +320,22 @@ export default async function activate(orca) {
       await refreshRuntime();
       return buildSessionState();
     }),
+    orca.panels.handle('settings.update', async input => {
+      if (input && Object.prototype.hasOwnProperty.call(input, 'maxConcurrency')) {
+        const next = clampConcurrency(input.maxConcurrency);
+        await orca.settings.set('maxConcurrency', next);
+        await loadSettings();
+        engine.setMaxConcurrency(next);
+        await syncPointer();
+        await updateStatusBar();
+        postPanels('runtime.changed', {
+          runtime: runtimeState,
+          mcp: getMcpStatus(),
+          setup: { running: setupInProgress, logs: setupLogs.slice(-80) },
+        });
+      }
+      return buildSessionState();
+    }),
     orca.panels.handle('jobs.list', async input => {
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: true });
       return {

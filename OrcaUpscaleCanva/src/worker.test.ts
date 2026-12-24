@@ -98,6 +98,10 @@ test('worker activates with parallel queue (1-8 configurable) and zero host refu
 
     const statusText = (await worker.command('upscale-canva.status')) as string;
     assert.match(statusText, /최대 동시 6건/);
+
+    const updatedState = (await worker.request('settings.update', { maxConcurrency: 4 })) as Record<string, any>;
+    assert.equal(updatedState.maxConcurrency, 4);
+    assert.equal(host.data().settings.maxConcurrency, 4);
     assert.deepEqual(worker.refusals, []);
   } finally {
     await worker.deactivate();

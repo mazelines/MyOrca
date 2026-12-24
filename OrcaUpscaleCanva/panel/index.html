@@ -106,7 +106,7 @@
             </label>
           </fieldset>
           <details class="advanced">
-            <summary>처리 설정 <span>타일 · 메모리</span></summary>
+            <summary>처리 설정 <span>타일 · 병렬 · 메모리</span></summary>
             <div class="advanced-row">
               <label for="tile">타일 크기</label>
               <select id="tile">
@@ -117,7 +117,20 @@
                 <option value="512">512</option>
               </select>
             </div>
-            <p>메모리가 부족하면 타일을 자동으로 줄여 재시도합니다. 얼굴 복원과 추가 샤프닝은 적용하지 않습니다.</p>
+            <div class="advanced-row">
+              <label for="max-concurrency">동시 GPU 병렬 리미트</label>
+              <select id="max-concurrency">
+                <option value="1">1 (직렬 · 8GB GPU)</option>
+                <option value="2" selected>2 (병렬 · 기본)</option>
+                <option value="3">3 (병렬 · 16~24GB)</option>
+                <option value="4">4 (고속 · RTX 4090)</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8 (최대 병렬)</option>
+              </select>
+            </div>
+            <p>병렬 리미트를 초과한 요청은 대기 큐에서 순서대로 처리하며, 봇/에이전트에 대기 1회·처리 전환 1회 상태 메시지를 회신합니다. 메모리가 부족하면 타일을 자동으로 줄여 재시도합니다.</p>
           </details>
           <button id="submit-job" class="primary upload-submit" type="button" disabled>
             <span>AI 2배 확대하기</span>
