@@ -18,9 +18,41 @@ let activeResultBlob = null;
 let activeResultMeta = null;
 
 const deletingJobs = new Set();
+const MAX_CACHED_ASSETS = 60;
 const blobUrlCache = new Map();
 const blobDataCache = new Map();
 const pendingAssetLoads = new Map();
+
+function revokeJobCache(jobId) {
+  const prefix = `${jobId}:`;
+  for (const key of [...blobUrlCache.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    URL.revokeObjectURL(blobUrlCache.get(key));
+    blobUrlCache.delete(key);
+    blobDataCache.delete(key);
+  }
+}
+
+function pruneBlobCache() {
+  while (blobUrlCache.size > MAX_CACHED_ASSETS) {
+    const oldestKey = blobUrlCache.keys().next().value;
+    if (!oldestKey) break;
+    if (focusedJob && oldestKey.startsWith(`${focusedJob}:`)) {
+      // Move active review entry to the end to keep it alive
+      const url = blobUrlCache.get(oldestKey);
+      const data = blobDataCache.get(oldestKey);
+      blobUrlCache.delete(oldestKey);
+      blobDataCache.delete(oldestKey);
+      blobUrlCache.set(oldestKey, url);
+      blobDataCache.set(oldestKey, data);
+      if (blobUrlCache.size <= MAX_CACHED_ASSETS + 4) break;
+      continue;
+    }
+    URL.revokeObjectURL(blobUrlCache.get(oldestKey));
+    blobUrlCache.delete(oldestKey);
+    blobDataCache.delete(oldestKey);
+  }
+}
 
 const modelLabel = {
   RealESRGAN_x2plus: '기본 2배',
@@ -114,6 +146,7 @@ async function loadImageAsset(jobId, kind, resultIndex = 0) {
     const entry = { url, blob, bytes: merged, downloadName: info.downloadName, mimeType: info.mimeType };
     blobUrlCache.set(key, url);
     blobDataCache.set(key, entry);
+    pruneBlobCache();
     return entry;
   })();
 
@@ -133,12 +166,12 @@ function renderRuntimeBanner() {
   const pill = $('mcp-pill');
   const pillText = $('mcp-pill-text');
   pill.classList.remove('is-warn', 'is-error');
-  if (mcpInfo?.running) {
-    pillText.textContent = `MCP 활성 · :${mcpInfo.port}`;
-    $('footer-mcp-info').textContent = `내장 MCP: ${mcpInfo.url}`;
+  if (mcpInfo?.ready) {
+    pillText.textContent = 'stdio MCP · 무포트';
+    $('footer-mcp-info').textContent = '온디맨드 stdio MCP · 파일 락 단일 GPU 큐';
   } else if (mcpInfo?.error) {
     pill.classList.add('is-error');
-    pillText.textContent = 'MCP 포트 충돌';
+    pillText.textContent = 'MCP 포인터 오류';
     $('footer-mcp-info').textContent = `MCP 오류: ${mcpInfo.error}`;
   } else {
     pill.classList.add('is-warn');
@@ -468,6 +501,7 @@ async function deleteJob(job, button) {
   button.textContent = '삭제 중';
   try {
     await workerRequest('jobs.delete', { jobId: job.id });
+    revokeJobCache(job.id);
     await refreshJobs();
     toast('작업 내역을 삭제했습니다.');
   } catch (err) {

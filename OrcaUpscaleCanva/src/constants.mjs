@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '0.1.0';
+export const PLUGIN_VERSION = '0.2.0';
 export const MODEL_NAMES = ['RealESRGAN_x2plus', 'RealESRGAN_x4plus_anime_6B'];
 export const VALID_MODELS = [...MODEL_NAMES, 'both'];
 export const TILES = [32, 64, 128, 256, 512];
@@ -13,7 +13,6 @@ export const MAX_JOBS = 8;
 export const MAX_BATCH = 8;
 export const CHUNK_RAW_BYTES = 450 * 1024;
 export const MIN_FREE_DISK_BYTES = 5 * 1024 ** 3;
-export const DEFAULT_MCP_PORT = 47861;
 export const REQUIRED_MODEL_FILES = MODEL_NAMES.map(name => `${name}.pth`);
 
 export const nowIso = () => new Date().toISOString();
@@ -49,6 +48,21 @@ export function defaultBaseDir() {
 
 export function defaultDataDir() {
   return path.join(defaultBaseDir(), 'data');
+}
+
+export function pointerFilePath() {
+  return path.join(defaultBaseDir(), 'plugin-pointer.json');
+}
+
+export function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
 }
 
 export function formatShortGpu(gpu) {

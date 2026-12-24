@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import {
-  DEFAULT_MCP_PORT,
   MAX_BYTES,
   MAX_JOBS,
   MAX_PIXELS,
@@ -8,16 +10,38 @@ import {
   TILES,
   VALID_MODELS,
   hostError,
+  pointerFilePath,
   resolvePluginRoot,
 } from './constants.mjs';
 import { UpscaleEngine } from './engine.mjs';
-import { createMcpServer } from './mcp-server.mjs';
 import { detectRuntime, resolveDataRoot, runRuntimeSetup } from './runtime.mjs';
 
 let activeCleanup = null;
 
 function isTestRun() {
   return process.env.ORCA_PLUGIN_TEST === '1';
+}
+
+async function writePluginPointer({ pluginRoot, settings }) {
+  const file = pointerFilePath();
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const payload = {
+    version: PLUGIN_VERSION,
+    pluginRoot,
+    mcpEntry: path.join(pluginRoot, 'src', 'mcp-stdio.mjs'),
+    updatedAt: new Date().toISOString(),
+    settings: {
+      runtimeRoot: settings.runtimeRoot ?? '',
+      dataRoot: settings.dataRoot ?? '',
+      defaultModel: settings.defaultModel ?? MODEL_NAMES[0],
+      defaultTile: Number(settings.defaultTile) || 256,
+      notifyOnComplete: settings.notifyOnComplete !== false,
+    },
+  };
+  const temp = `${file}.${randomUUID()}.tmp`;
+  await fs.writeFile(temp, JSON.stringify(payload, null, 2), { flag: 'wx' });
+  await fs.rename(temp, file);
+  return file;
 }
 
 export default async function activate(orca) {
@@ -27,8 +51,9 @@ export default async function activate(orca) {
   let runtimeState = null;
   let setupInProgress = false;
   let setupLogs = [];
-  let mcpServer = null;
-  let mcpError = null;
+  let pointerPath = pointerFilePath();
+  let pointerReady = false;
+  let pointerError = null;
 
   async function loadSettings() {
     try {
@@ -39,7 +64,22 @@ export default async function activate(orca) {
     return cachedSettings;
   }
 
+  async function syncPointer() {
+    if (isTestRun()) return;
+    try {
+      pointerPath = await writePluginPointer({ pluginRoot, settings: cachedSettings });
+      pointerReady = true;
+      pointerError = null;
+    } catch (err) {
+      pointerReady = false;
+      pointerError = err instanceof Error ? err.message : String(err);
+      orca.log(`Failed to update MCP pointer file: ${pointerError}`);
+    }
+  }
+
   await loadSettings();
+  await syncPointer();
+
   const engine = new UpscaleEngine({
     pluginRoot,
     dataRoot: resolveDataRoot(cachedSettings),
@@ -48,12 +88,12 @@ export default async function activate(orca) {
   await engine.init();
 
   function getMcpStatus() {
-    const port = Number(cachedSettings.mcpPort) || DEFAULT_MCP_PORT;
     return {
-      running: Boolean(mcpServer?.listening),
-      url: mcpServer?.listening ? mcpServer.url : `http://127.0.0.1:${port}/mcp`,
-      port: mcpServer?.port || port,
-      error: mcpError,
+      transport: 'stdio',
+      mode: 'on-demand',
+      ready: pointerReady || isTestRun(),
+      pointerPath,
+      error: pointerError,
     };
   }
 
@@ -85,7 +125,7 @@ export default async function activate(orca) {
     const queue = engine.getQueueSummary();
     let text = 'UpscaleCanva';
     let tone = 'neutral';
-    let tooltip = 'UpscaleCanva 로컬 AI 2배 업스케일러';
+    let tooltip = 'UpscaleCanva 로컬 AI 2배 업스케일러 (stdio MCP)';
 
     if (setupInProgress) {
       text = 'Upscale 설치 중…';
@@ -100,9 +140,9 @@ export default async function activate(orca) {
       tone = 'accent';
       tooltip = `${runtimeState.gpuShort} · 처리 중 ${queue.busy}건, 대기 ${queue.waiting}건`;
     } else {
-      text = `UpscaleCanva`;
+      text = 'UpscaleCanva';
       tone = 'success';
-      tooltip = `${runtimeState.gpuShort} 준비됨 · MCP ${getMcpStatus().running ? '활성' : '비활성'}`;
+      tooltip = `${runtimeState.gpuShort} 준비됨 · 온디맨드 stdio MCP (포트 없음)`;
     }
 
     try {
@@ -114,7 +154,7 @@ export default async function activate(orca) {
         tooltip,
       });
     } catch {
-      // statusBar.update is desktop-only; ignore when unavailable
+      // statusBar.update is desktop-only
     }
   }
 
@@ -122,7 +162,7 @@ export default async function activate(orca) {
     try {
       orca.panels.post(event, payload);
     } catch {
-      // Ignore post errors if no panels are listening
+      // Ignore if no panels are open
     }
   }
 
@@ -148,12 +188,10 @@ export default async function activate(orca) {
     postPanels('setup.state', { running: true, logs: [] });
     const targetRoot = cachedSettings.runtimeRoot?.trim() || runtimeState?.runtimeRoot;
 
-    // Run asynchronously so panel/MCP gets immediate acknowledgement while logs stream
     const runPromise = runRuntimeSetup({
       runtimeRoot: targetRoot,
       pluginRoot,
       repair,
-      onLine: undefined,
       onLog: (line, stream) => {
         const entry = `[${stream}] ${line}`;
         setupLogs.push(entry);
@@ -170,7 +208,9 @@ export default async function activate(orca) {
           await orca.host
             .call('notifications.show', {
               title: 'UpscaleCanva 런타임 준비 완료',
-              body: runtimeState?.gpu ? `${runtimeState.gpu}에서 AI 2배 업스케일이 준비되었습니다.` : '런타임 설치가 완료되었습니다.',
+              body: runtimeState?.gpu
+                ? `${runtimeState.gpu}에서 AI 2배 업스케일이 준비되었습니다.`
+                : '런타임 설치가 완료되었습니다.',
             })
             .catch(() => {});
         }
@@ -192,25 +232,26 @@ export default async function activate(orca) {
     };
   }
 
-  async function startMcpIfNeeded() {
-    const port = Number(cachedSettings.mcpPort) || DEFAULT_MCP_PORT;
-    if (mcpServer?.listening && mcpServer.port === port) return;
-    if (mcpServer) await mcpServer.stop().catch(() => {});
-    mcpError = null;
-    mcpServer = createMcpServer({
-      engine,
-      getRuntime: () => runtimeState,
-      refreshRuntime,
-      getSettings: loadSettings,
-      startSetup,
-      port,
-      log: msg => orca.log(msg),
-    });
-    try {
-      await mcpServer.start(port);
-    } catch (err) {
-      mcpError = err instanceof Error ? err.message : String(err);
-      orca.log(`MCP server failed on 127.0.0.1:${port}: ${mcpError}`);
+  async function handleJobCompleted({ job, rawJob }) {
+    if (cachedSettings.notifyOnComplete !== false && ['completed', 'failed'].includes(job.status)) {
+      const title = job.status === 'completed' ? 'UpscaleCanva 확대 완료' : 'UpscaleCanva 작업 실패';
+      const body =
+        job.status === 'completed'
+          ? `${job.originalName} → ${job.results.map(r => r.outputSize.join('×')).join(', ')}`
+          : `${job.originalName}: ${job.error || '처리 실패'}`;
+      await orca.host.call('notifications.show', { title, body }).catch(() => {});
+    }
+    if (rawJob?.replyTerminalId && !rawJob.replyDelivered) {
+      const claimed = await engine.markReplyDelivered(job.id).catch(() => false);
+      if (claimed) {
+        const lines =
+          job.status === 'completed'
+            ? `[UpscaleCanva 완료] ${job.originalName} -> ${job.results.map(r => r.outputPath).join(', ')}`
+            : `[UpscaleCanva 실패] ${job.originalName}: ${job.error || '오류'}`;
+        await orca.host
+          .call('terminal.sendText', { terminalId: rawJob.replyTerminalId, text: lines, enter: true })
+          .catch(() => {});
+      }
     }
   }
 
@@ -222,48 +263,49 @@ export default async function activate(orca) {
     });
   });
 
-  engine.on('jobFinished', async ({ job, replyTerminalId }) => {
-    if (cachedSettings.notifyOnComplete !== false) {
-      const title = job.status === 'completed' ? 'UpscaleCanva 확대 완료' : 'UpscaleCanva 작업 실패';
-      const body =
-        job.status === 'completed'
-          ? `${job.originalName} → ${job.results.map(r => r.outputSize.join('×')).join(', ')}`
-          : `${job.originalName}: ${job.error || '처리 실패'}`;
-      await orca.host.call('notifications.show', { title, body }).catch(() => {});
-    }
-    if (replyTerminalId) {
-      const lines =
-        job.status === 'completed'
-          ? `[UpscaleCanva 완료] ${job.originalName} -> ${job.results.map(r => r.outputPath).join(', ')}`
-          : `[UpscaleCanva 실패] ${job.originalName}: ${job.error || '오류'}`;
-      await orca.host
-        .call('terminal.sendText', { terminalId: replyTerminalId, text: lines, enter: true })
-        .catch(() => {});
-    }
+  engine.on('jobFinished', payload => {
+    void handleJobCompleted(payload);
   });
+
+  engine.on('externalJobFinished', payload => {
+    void handleJobCompleted(payload);
+  });
+
+  // Start cross-process directory watcher so on-demand stdio MCP jobs appear LIVE in panel & status bar
+  if (!isTestRun()) {
+    engine.startWatching();
+  }
 
   // Panel <-> Worker RPC handlers
   disposables.push(
     orca.panels.handle('studio.state', async () => {
       if (!runtimeState) await refreshRuntime();
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       return buildSessionState();
     }),
     orca.panels.handle('runtime.refresh', async () => {
       await refreshRuntime();
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       return buildSessionState();
     }),
     orca.panels.handle('runtime.setup', async input => startSetup({ repair: Boolean(input?.repair) })),
     orca.panels.handle('runtime.setRoot', async input => {
       const nextRoot = typeof input?.runtimeRoot === 'string' ? input.runtimeRoot.trim() : '';
       await orca.settings.set('runtimeRoot', nextRoot);
+      await loadSettings();
+      await syncPointer();
       await refreshRuntime();
       return buildSessionState();
     }),
-    orca.panels.handle('jobs.list', async input => ({
-      queue: engine.getQueueSummary(),
-      jobs: engine.listJobs(input?.limit ?? 100, input?.status ?? null),
-    })),
+    orca.panels.handle('jobs.list', async input => {
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+      return {
+        queue: engine.getQueueSummary(),
+        jobs: engine.listJobs(input?.limit ?? 100, input?.status ?? null),
+      };
+    }),
     orca.panels.handle('jobs.get', async input => {
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       const job = engine.getJob(input?.jobId);
       if (!job) throw hostError('invalid_params', '작업을 찾을 수 없습니다.');
       return job;
@@ -293,14 +335,14 @@ export default async function activate(orca) {
   disposables.push(
     orca.commands.register('upscale-canva.status', async () => {
       await refreshRuntime();
-      const mcp = getMcpStatus();
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       const q = engine.getQueueSummary();
       return [
         `UpscaleCanva v${PLUGIN_VERSION}`,
         `런타임: ${runtimeState?.ready ? `준비됨 (${runtimeState.gpu})` : `${runtimeState?.status} — ${runtimeState?.error || ''}`}`,
         `런타임 경로: ${runtimeState?.runtimeRoot || '-'}`,
         `데이터 경로: ${runtimeState?.dataRoot || '-'}`,
-        `내장 MCP: ${mcp.running ? `활성 (${mcp.url})` : `비활성 (${mcp.error || '중지'})`}`,
+        `MCP 방식: 온디맨드 stdio (열린 포트 없음 · 파일 락 단일 GPU 큐)`,
         `작업 큐: 처리 중 ${q.busy} · 대기 ${q.waiting} · 총 ${q.total}건 (${q.completed}건 완료)`,
       ].join('\n');
     }),
@@ -330,6 +372,7 @@ export default async function activate(orca) {
   disposables.push(
     orca.settings.onDidChange(async ({ key }) => {
       await loadSettings();
+      await syncPointer();
       if (key === 'dataRoot') {
         await engine.reconfigureDataRoot(resolveDataRoot(cachedSettings)).catch(err => {
           orca.log(`dataRoot reconfigure skipped: ${err.message}`);
@@ -338,21 +381,14 @@ export default async function activate(orca) {
       if (key === 'runtimeRoot' || key === 'dataRoot') {
         await refreshRuntime();
       }
-      if (key === 'mcpPort' && !isTestRun()) {
-        await startMcpIfNeeded();
-        await updateStatusBar();
-      }
     })
   );
 
-  // Initial diagnostics & MCP startup
+  // Initial diagnostics
   runtimeState = await detectRuntime(cachedSettings, pluginRoot);
-  if (!isTestRun()) {
-    await startMcpIfNeeded();
-  }
   await updateStatusBar();
   orca.log(
-    `UpscaleCanva worker ready (runtime=${runtimeState.status}, root=${runtimeState.runtimeRoot}, mcp=${getMcpStatus().running ? getMcpStatus().url : 'off'})`
+    `UpscaleCanva worker ready (runtime=${runtimeState.status}, root=${runtimeState.runtimeRoot}, mcp=stdio-on-demand)`
   );
 
   activeCleanup = async () => {
@@ -360,7 +396,6 @@ export default async function activate(orca) {
       try { d?.dispose?.(); } catch { /* ignore */ }
     }
     await engine.shutdown();
-    if (mcpServer) await mcpServer.stop().catch(() => {});
   };
 }
 

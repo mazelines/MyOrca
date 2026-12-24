@@ -1,29 +1,38 @@
-import { randomUUID } from 'node:crypto';
-import http from 'node:http';
-import { once } from 'node:events';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_MCP_PORT,
   MAX_BATCH,
   MODEL_NAMES,
   PLUGIN_VERSION,
   TILES,
   VALID_MODELS,
+  pointerFilePath,
+  resolvePluginRoot,
 } from './constants.mjs';
+import { UpscaleEngine } from './engine.mjs';
+import { detectRuntime, resolveDataRoot, runRuntimeSetup } from './runtime.mjs';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
 
-function isLoopback(address) {
-  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+export function readPluginPointer() {
+  try {
+    const raw = fsSync.readFileSync(pointerFilePath(), 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
-function buildToolDefinitions() {
+export function buildToolDefinitions() {
   return [
     {
       name: 'upscale_image',
       description:
         'Upscale a local PNG, JPEG, or WebP image by exactly 2x using local NVIDIA CUDA Real-ESRGAN. ' +
         'Preserves 8-bit RGB/RGBA ICC profile and upscales alpha channel separately. ' +
-        'By default waits for GPU completion and returns the output file path(s) and metadata directly to the calling session or bot.',
+        'Shares a file-locked single GPU queue with the UpscaleCanva Orca panel and returns output file path(s) directly to the calling session or bot.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -31,7 +40,7 @@ function buildToolDefinitions() {
         properties: {
           inputPath: {
             type: 'string',
-            description: 'Absolute path to the source PNG, JPEG, or WebP image on this machine.',
+            description: 'Path to the source PNG, JPEG, or WebP image (absolute or relative to the current workspace).',
           },
           outputPath: {
             type: 'string',
@@ -68,8 +77,7 @@ function buildToolDefinitions() {
           },
           replyTerminalId: {
             type: 'string',
-            description:
-              'Optional Orca terminalId to receive a completion message automatically when wait=false.',
+            description: 'Optional Orca terminalId to receive a completion message automatically via the Orca plugin worker.',
           },
         },
       },
@@ -88,7 +96,7 @@ function buildToolDefinitions() {
             items: { type: 'string' },
             minItems: 1,
             maxItems: MAX_BATCH,
-            description: 'Array of absolute local image file paths (PNG/JPEG/WebP).',
+            description: 'Array of local image file paths (PNG/JPEG/WebP).',
           },
           outputDir: {
             type: 'string',
@@ -122,7 +130,7 @@ function buildToolDefinitions() {
     },
     {
       name: 'list_upscale_jobs',
-      description: 'List recent UpscaleCanva jobs (from both the sidebar UI and agent/bot MCP calls).',
+      description: 'List recent UpscaleCanva jobs across both the Orca sidebar panel and agent/bot MCP calls.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -134,7 +142,7 @@ function buildToolDefinitions() {
     },
     {
       name: 'get_upscale_status',
-      description: 'Check local CUDA runtime readiness, detected GPU, queue state, and configured data/runtime directories.',
+      description: 'Check local CUDA runtime readiness, detected GPU, shared queue state, and configured directories.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -146,7 +154,7 @@ function buildToolDefinitions() {
     {
       name: 'setup_upscaler_runtime',
       description:
-        'Start local Python 3.10 + CUDA PyTorch + Real-ESRGAN model installation into the configured runtime folder on Windows x64.',
+        'Install or repair local Python 3.10 + CUDA PyTorch + Real-ESRGAN models into the configured runtime folder on Windows x64.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -160,7 +168,9 @@ function buildToolDefinitions() {
 
 function formatJobSummary(job) {
   if (job.status === 'completed') {
-    const outputs = job.results.map(r => `- [${r.model}] ${r.outputPath} (${r.outputSize.join('x')}, ${r.elapsedSeconds}s)`).join('\n');
+    const outputs = job.results
+      .map(r => `- [${r.model}] ${r.outputPath} (${r.outputSize.join('x')}, ${r.elapsedSeconds}s)`)
+      .join('\n');
     return `업스케일 완료 (${job.originalName}, jobId: ${job.id})\n${outputs}`;
   }
   if (job.status === 'failed') {
@@ -169,11 +179,14 @@ function formatJobSummary(job) {
   return `업스케일 작업 등록됨 (${job.originalName}, jobId: ${job.id}, 상태: ${job.status}${job.queuePosition ? `, 대기 ${job.queuePosition}번째` : ''})`;
 }
 
-export function createMcpServer({ engine, getRuntime, refreshRuntime, getSettings, startSetup, port = DEFAULT_MCP_PORT, log }) {
+export function createStdioMcpHandler({
+  engine,
+  getRuntime,
+  refreshRuntime,
+  getSettings,
+  startSetup,
+}) {
   const tools = buildToolDefinitions();
-  const sessions = new Map();
-  let server = null;
-  let boundPort = port;
 
   async function executeTool(name, args = {}) {
     const settings = await getSettings();
@@ -181,14 +194,14 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
     const defaultTile = TILES.includes(Number(settings.defaultTile)) ? Number(settings.defaultTile) : 256;
 
     if (name === 'get_upscale_status') {
-      const runtime = args.refresh ? await refreshRuntime() : getRuntime();
-      const summary = engine.getQueueSummary();
+      const runtime = args.refresh || !getRuntime() ? await refreshRuntime() : getRuntime();
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       const payload = {
         service: 'upscale-canva',
+        transport: 'stdio',
         version: PLUGIN_VERSION,
-        mcpUrl: `http://127.0.0.1:${boundPort}/mcp`,
         runtime,
-        queue: summary,
+        queue: engine.getQueueSummary(),
         models: MODEL_NAMES,
         defaultModel,
         defaultTile,
@@ -208,6 +221,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
     }
 
     if (name === 'list_upscale_jobs') {
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       const jobs = engine.listJobs(args.limit ?? 20, args.status ?? null);
       const payload = { jobs, queue: engine.getQueueSummary() };
       return {
@@ -218,6 +232,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
 
     if (name === 'get_upscale_job') {
       const jobId = String(args.jobId || '');
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
       let job = engine.getJob(jobId);
       if (!job) {
         return {
@@ -230,21 +245,20 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
       }
       return {
         isError: job.status === 'failed',
-        content: [
-          { type: 'text', text: `${formatJobSummary(job)}\n\n${JSON.stringify(job, null, 2)}` },
-        ],
+        content: [{ type: 'text', text: `${formatJobSummary(job)}\n\n${JSON.stringify(job, null, 2)}` }],
         structuredContent: job,
       };
     }
 
     if (name === 'upscale_image') {
+      if (!getRuntime()?.ready) await refreshRuntime();
       const caller = {
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 MCP',
       };
       const queued = await engine.enqueueFilePath({
-        inputPath: args.inputPath,
-        outputPath: args.outputPath || null,
+        inputPath: args.inputPath ? path.resolve(String(args.inputPath)) : '',
+        outputPath: args.outputPath ? path.resolve(String(args.outputPath)) : null,
         model: args.model || defaultModel,
         tile: args.tile ?? defaultTile,
         overwrite: Boolean(args.overwrite),
@@ -255,14 +269,13 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
       const finalJob = wait ? await engine.waitForJob(queued.id) : queued;
       return {
         isError: finalJob.status === 'failed',
-        content: [
-          { type: 'text', text: `${formatJobSummary(finalJob)}\n\n${JSON.stringify(finalJob, null, 2)}` },
-        ],
+        content: [{ type: 'text', text: `${formatJobSummary(finalJob)}\n\n${JSON.stringify(finalJob, null, 2)}` }],
         structuredContent: finalJob,
       };
     }
 
     if (name === 'upscale_batch') {
+      if (!getRuntime()?.ready) await refreshRuntime();
       const paths = Array.isArray(args.inputPaths) ? args.inputPaths : [];
       if (!paths.length || paths.length > MAX_BATCH) {
         return {
@@ -274,12 +287,13 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 배치',
       };
+      const resolvedOutDir = args.outputDir ? path.resolve(String(args.outputDir)) : null;
       const queuedJobs = [];
       for (const p of paths) {
         queuedJobs.push(
           await engine.enqueueFilePath({
-            inputPath: p,
-            outputPath: args.outputDir || null,
+            inputPath: path.resolve(String(p)),
+            outputPath: resolvedOutDir,
             model: args.model || defaultModel,
             tile: args.tile ?? defaultTile,
             overwrite: Boolean(args.overwrite),
@@ -289,9 +303,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
         );
       }
       const wait = args.wait !== false;
-      const results = wait
-        ? await Promise.all(queuedJobs.map(j => engine.waitForJob(j.id)))
-        : queuedJobs;
+      const results = wait ? await Promise.all(queuedJobs.map(j => engine.waitForJob(j.id))) : queuedJobs;
       const failedCount = results.filter(j => j.status === 'failed').length;
       const summary = results.map(formatJobSummary).join('\n');
       const payload = { jobs: results, total: results.length, failed: failedCount };
@@ -308,7 +320,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
     };
   }
 
-  async function handleJsonRpcMessage(msg) {
+  return async function handleMessage(msg) {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return {
         jsonrpc: '2.0',
@@ -330,10 +342,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
       const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
         ? requestedVersion
         : SUPPORTED_PROTOCOL_VERSIONS[0];
-      const sessionId = randomUUID();
-      sessions.set(sessionId, { createdAt: Date.now(), protocolVersion });
       return {
-        __sessionId: sessionId,
         jsonrpc: '2.0',
         id,
         result: {
@@ -342,7 +351,7 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
           serverInfo: { name: 'upscale-canva', version: PLUGIN_VERSION },
           instructions:
             'Use upscale_image or upscale_batch to upscale local PNG/JPEG/WebP images 2x on the local NVIDIA GPU. ' +
-            'Call get_upscale_status to check CUDA runtime readiness.',
+            'GPU execution is serialized across processes via file lock and synced live to the Orca UpscaleCanva panel.',
         },
       };
     }
@@ -370,169 +379,118 @@ export function createMcpServer({ engine, getRuntime, refreshRuntime, getSetting
       id,
       error: { code: -32601, message: `Method not found: ${method}` },
     };
-  }
+  };
+}
 
-  async function readJsonBody(req) {
-    const chunks = [];
-    let total = 0;
-    for await (const chunk of req) {
-      total += chunk.length;
-      if (total > 2 * 1024 * 1024) {
-        throw Object.assign(new Error('Request body too large'), { status: 413 });
-      }
-      chunks.push(chunk);
+export async function runStdioServer() {
+  const pointer = readPluginPointer();
+  const pluginRoot = pointer?.pluginRoot && fsSync.existsSync(pointer.pluginRoot)
+    ? pointer.pluginRoot
+    : resolvePluginRoot();
+
+  const loadSettings = async () => {
+    const latest = readPluginPointer();
+    return latest?.settings || {};
+  };
+
+  let settings = await loadSettings();
+  let runtimeState = null;
+  const engine = new UpscaleEngine({
+    pluginRoot,
+    dataRoot: resolveDataRoot(settings),
+    getRuntime: () => runtimeState,
+  });
+  await engine.init();
+
+  const refreshRuntime = async () => {
+    settings = await loadSettings();
+    runtimeState = await detectRuntime(settings, pluginRoot);
+    return runtimeState;
+  };
+
+  const startSetup = async ({ repair = false } = {}) => {
+    settings = await loadSettings();
+    const targetRoot = settings.runtimeRoot?.trim() || runtimeState?.runtimeRoot;
+    await runRuntimeSetup({
+      runtimeRoot: targetRoot,
+      pluginRoot,
+      repair,
+      onLog: line => process.stderr.write(`[upscale-canva setup] ${line}\n`),
+    });
+    const refreshed = await refreshRuntime();
+    return { ok: true, runtime: refreshed };
+  };
+
+  const handleMessage = createStdioMcpHandler({
+    engine,
+    getRuntime: () => runtimeState,
+    refreshRuntime,
+    getSettings: loadSettings,
+    startSetup,
+  });
+
+  const writeResponse = obj => {
+    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+
+  let pendingCount = 0;
+  let stdinEnded = false;
+  const maybeExit = async () => {
+    if (stdinEnded && pendingCount === 0) {
+      await engine.shutdown();
+      process.exit(0);
     }
-    const text = Buffer.concat(chunks).toString('utf8');
-    return text ? JSON.parse(text) : null;
-  }
+  };
 
-  function allowedHostHeader(hostHeader) {
-    if (!hostHeader) return false;
-    return hostHeader === `127.0.0.1:${boundPort}` || hostHeader === `localhost:${boundPort}`;
-  }
-
-  async function onRequest(req, res) {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-
-    if (!isLoopback(req.socket.remoteAddress || '')) {
-      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Loopback access only' }));
-      return;
-    }
-    if (!allowedHostHeader(req.headers.host)) {
-      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Invalid Host header' }));
-      return;
-    }
-
-    const url = new URL(req.url || '/', `http://${req.headers.host}`);
-
-    if (url.pathname === '/health' && req.method === 'GET') {
-      const runtime = getRuntime();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          service: 'orca-upscale-canva',
-          version: PLUGIN_VERSION,
-          mcpUrl: `http://127.0.0.1:${boundPort}/mcp`,
-          runtimeStatus: runtime?.status || 'unknown',
-          gpu: runtime?.gpu || null,
-          queue: engine.getQueueSummary(),
-        })
-      );
-      return;
-    }
-
-    if (url.pathname !== '/mcp') {
-      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Not found' }));
-      return;
-    }
-
-    if (req.method === 'GET') {
-      res.writeHead(405, { Allow: 'POST, DELETE', 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
-      return;
-    }
-
-    if (req.method === 'DELETE') {
-      const sid = req.headers['mcp-session-id'];
-      if (typeof sid === 'string') sessions.delete(sid);
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    if (req.method !== 'POST') {
-      res.writeHead(405, { Allow: 'POST, DELETE' });
-      res.end();
-      return;
-    }
-
-    try {
-      const body = await readJsonBody(req);
-      const isBatch = Array.isArray(body);
-      const messages = isBatch ? body : [body];
-      const replies = [];
-      let newSessionId = null;
-
-      for (const msg of messages) {
-        const reply = await handleJsonRpcMessage(msg);
-        if (!reply) continue;
-        if (reply.__sessionId) {
-          newSessionId = reply.__sessionId;
-          delete reply.__sessionId;
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', line => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    pendingCount++;
+    (async () => {
+      try {
+        const parsed = JSON.parse(trimmed);
+        const isBatch = Array.isArray(parsed);
+        const messages = isBatch ? parsed : [parsed];
+        const replies = [];
+        for (const msg of messages) {
+          const reply = await handleMessage(msg);
+          if (reply) replies.push(reply);
         }
-        replies.push(reply);
-      }
-
-      if (!replies.length) {
-        res.writeHead(202);
-        res.end();
-        return;
-      }
-
-      const payload = isBatch ? replies : replies[0];
-      const accept = String(req.headers.accept || '');
-      const wantsSseOnly = accept.includes('text/event-stream') && !accept.includes('application/json') && !accept.includes('*/*');
-      const headers = {};
-      if (newSessionId) headers['MCP-Session-Id'] = newSessionId;
-
-      if (wantsSseOnly) {
-        headers['Content-Type'] = 'text/event-stream; charset=utf-8';
-        res.writeHead(200, headers);
-        res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
-        res.end();
-      } else {
-        headers['Content-Type'] = 'application/json; charset=utf-8';
-        res.writeHead(200, headers);
-        res.end(JSON.stringify(payload));
-      }
-    } catch (err) {
-      const status = err.status || (err instanceof SyntaxError ? 400 : 500);
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
+        if (replies.length) {
+          writeResponse(isBatch ? replies : replies[0]);
+        }
+      } catch (err) {
+        writeResponse({
           jsonrpc: '2.0',
           id: null,
           error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
-        })
-      );
-    }
-  }
+        });
+      } finally {
+        pendingCount--;
+        await maybeExit();
+      }
+    })();
+  });
 
-  return {
-    get url() {
-      return `http://127.0.0.1:${boundPort}/mcp`;
-    },
-    get port() {
-      return boundPort;
-    },
-    get listening() {
-      return Boolean(server?.listening);
-    },
-    async start(listenPort = port) {
-      if (server?.listening) return this.url;
-      server = http.createServer({ maxHeaderSize: 16384 }, onRequest);
-      server.keepAliveTimeout = 10000;
-      server.requestTimeout = 0; // Allow long GPU upscale tool calls
-      server.listen(listenPort, '127.0.0.1');
-      await once(server, 'listening');
-      const addr = server.address();
-      boundPort = typeof addr === 'object' && addr ? addr.port : listenPort;
-      log?.(`MCP Streamable HTTP ready at http://127.0.0.1:${boundPort}/mcp`);
-      return this.url;
-    },
-    async stop() {
-      if (!server) return;
-      const closing = server;
-      server = null;
-      await new Promise(resolve => {
-        closing.close(() => resolve());
-        closing.closeIdleConnections?.();
-      });
-    },
-  };
+  rl.on('close', () => {
+    stdinEnded = true;
+    void maybeExit();
+  });
+
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, async () => {
+      await engine.shutdown();
+      process.exit(0);
+    });
+  }
+}
+
+const isEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint || process.env.ORCA_UPSCALE_RUN_STDIO === '1') {
+  runStdioServer().catch(err => {
+    process.stderr.write(`[upscale-canva stdio] fatal: ${err instanceof Error ? err.stack || err.message : err}\n`);
+    process.exit(1);
+  });
 }

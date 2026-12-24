@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   CHUNK_RAW_BYTES,
@@ -12,9 +12,11 @@ import {
   VALID_MODELS,
   hostError,
   idValid,
+  isProcessAlive,
   nowIso,
   safeName,
 } from './constants.mjs';
+import { GpuFileLock } from './gpu-lock.mjs';
 import { runProcess } from './runtime.mjs';
 
 async function atomicJSON(file, data) {
@@ -32,6 +34,10 @@ function defaultResultFilename(originalName, model) {
   return `${stem}__${model}__2x.png`;
 }
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 export class UpscaleEngine extends EventEmitter {
   constructor(options) {
     super();
@@ -40,78 +46,229 @@ export class UpscaleEngine extends EventEmitter {
     this.dataRoot = options.dataRoot;
     this.processRunner = options.processRunner || runProcess;
     this.checkDiskSpace = options.checkDiskSpace ?? true;
+    this.ownerId = options.ownerId || `proc-${process.pid}-${randomUUID().slice(0, 8)}`;
 
+    this._setDirs(this.dataRoot);
+
+    this.jobs = new Map();
+    this.localQueue = [];
+    this.uploads = new Map();
+    this.waiters = new Map();
+    this.activeLocalJobId = null;
+    this.accepting = true;
+    this.initialized = false;
+    this._watchers = [];
+    this._syncDebounce = null;
+    this._pollTimer = null;
+  }
+
+  _setDirs(root) {
+    this.dataRoot = root;
     this.inputRoot = path.join(this.dataRoot, 'input');
     this.outputRoot = path.join(this.dataRoot, 'output');
     this.jobsRoot = path.join(this.dataRoot, 'jobs');
     this.uploadsRoot = path.join(this.dataRoot, 'uploads');
     this.logsRoot = path.join(this.dataRoot, 'logs');
+    this.queueRoot = path.join(this.dataRoot, 'queue');
+    this.eventsRoot = path.join(this.dataRoot, 'events');
+    this.revFile = path.join(this.eventsRoot, 'state.rev');
+    this.gpuLock = new GpuFileLock(path.join(this.queueRoot, 'gpu.lock'));
+  }
 
-    this.jobs = new Map();
-    this.queue = [];
-    this.uploads = new Map();
-    this.waiters = new Map();
-    this.active = null;
-    this.accepting = true;
-    this.initialized = false;
+  async _ensureDirs() {
+    for (const dir of [
+      this.dataRoot,
+      this.inputRoot,
+      this.outputRoot,
+      this.jobsRoot,
+      this.uploadsRoot,
+      this.logsRoot,
+      this.queueRoot,
+      this.eventsRoot,
+    ]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+  }
+
+  async _touchRev() {
+    try {
+      const temp = `${this.revFile}.${randomUUID()}.tmp`;
+      await fs.writeFile(temp, `${Date.now()}:${this.ownerId}`, 'utf8');
+      await fs.rename(temp, this.revFile);
+    } catch {
+      // Best-effort revision bump for cross-process watchers
+    }
   }
 
   async init() {
-    for (const dir of [this.dataRoot, this.inputRoot, this.outputRoot, this.jobsRoot, this.uploadsRoot, this.logsRoot]) {
-      await fs.mkdir(dir, { recursive: true });
-    }
+    await this._ensureDirs();
     this.jobs.clear();
-    this.queue.length = 0;
-    const entries = await fs.readdir(this.jobsRoot);
-    for (const name of entries) {
-      if (!name.endsWith('.json')) continue;
-      try {
-        const raw = await fs.readFile(path.join(this.jobsRoot, name), 'utf8');
-        const job = JSON.parse(raw);
-        if (!idValid(job.id)) continue;
-        if (['queued', 'running', 'uploading'].includes(job.status)) {
-          job.status = 'interrupted';
-          job.error = '플러그인이 재시작되었습니다. 원본을 다시 등록해 주세요.';
-          job.finishedAt = nowIso();
-          await this._persist(job);
-        }
-        this.jobs.set(job.id, job);
-      } catch {
-        // Ignore malformed metadata files
-      }
-    }
-    // Clean stale upload temp folders from previous runs
+    this.localQueue.length = 0;
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+
+    // Only clean stale temp upload dirs when no uploads are active in this process
     try {
       const stale = await fs.readdir(this.uploadsRoot);
-      await Promise.all(stale.map(name => fs.rm(path.join(this.uploadsRoot, name), { recursive: true, force: true })));
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      for (const name of stale) {
+        const full = path.join(this.uploadsRoot, name);
+        const stat = await fs.stat(full).catch(() => null);
+        if (stat && stat.mtimeMs < cutoff) {
+          await fs.rm(full, { recursive: true, force: true }).catch(() => {});
+        }
+      }
     } catch { /* ignore */ }
     this.initialized = true;
   }
 
+  async syncFromDisk({ recoverOrphans = true, emitEvents = true } = {}) {
+    await this._ensureDirs();
+    const entries = await fs.readdir(this.jobsRoot);
+    const seenIds = new Set();
+    let changed = false;
+    const newlyFinished = [];
+
+    for (const name of entries) {
+      if (!name.endsWith('.json')) continue;
+      const fullPath = path.join(this.jobsRoot, name);
+      let job;
+      try {
+        job = JSON.parse(await fs.readFile(fullPath, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!idValid(job.id)) continue;
+      seenIds.add(job.id);
+
+      // Recover jobs whose owning process died without finishing
+      if (recoverOrphans && ['queued', 'running', 'uploading'].includes(job.status)) {
+        const ownerAlive = job.ownerPid ? isProcessAlive(job.ownerPid) : false;
+        const ownedBySelf = job.ownerId === this.ownerId;
+        if (!ownerAlive && !ownedBySelf) {
+          job.status = 'interrupted';
+          job.error = '작업을 처리하던 프로세스가 종료되었습니다. 원본을 다시 등록해 주세요.';
+          job.finishedAt = nowIso();
+          await this._persist(job, false).catch(() => {});
+        }
+      }
+
+      const prev = this.jobs.get(job.id);
+      // Never overwrite an in-flight job owned by this process with an older on-disk snapshot
+      if (prev && prev.ownerId === this.ownerId && (this.activeLocalJobId === job.id || this.localQueue.includes(job.id))) {
+        continue;
+      }
+      const prevSig = prev ? JSON.stringify(prev) : null;
+      const nextSig = JSON.stringify(job);
+      if (prevSig !== nextSig) {
+        this.jobs.set(job.id, job);
+        changed = true;
+        if (['completed', 'failed', 'interrupted'].includes(job.status)) {
+          this._settleWaiters(job);
+          const wasTerminal = prev && ['completed', 'failed', 'interrupted'].includes(prev.status);
+          if (emitEvents && !wasTerminal) {
+            newlyFinished.push(job);
+          }
+        }
+      }
+    }
+
+    for (const existingId of [...this.jobs.keys()]) {
+      if (!seenIds.has(existingId)) {
+        if (this.activeLocalJobId === existingId || this.localQueue.includes(existingId)) continue;
+        this.jobs.delete(existingId);
+        changed = true;
+      }
+    }
+
+    if (emitEvents) {
+      for (const job of newlyFinished) {
+        this.emit('externalJobFinished', { job: this.publicJob(job), rawJob: job });
+      }
+      if (changed) {
+        this.emit('changed', { reason: 'sync' });
+      }
+    }
+    return changed;
+  }
+
+  startWatching() {
+    this.stopWatching();
+    const triggerSync = () => {
+      if (this._syncDebounce) clearTimeout(this._syncDebounce);
+      this._syncDebounce = setTimeout(() => {
+        this._syncDebounce = null;
+        this.syncFromDisk({ recoverOrphans: true, emitEvents: true }).catch(() => {});
+      }, 80);
+    };
+
+    for (const dir of [this.eventsRoot, this.jobsRoot]) {
+      try {
+        const watcher = fsSync.watch(dir, { persistent: false }, () => triggerSync());
+        watcher.on('error', () => {});
+        this._watchers.push(watcher);
+      } catch {
+        // Fallback polling timer still keeps sync alive
+      }
+    }
+
+    // Light safety-net poll (3s) in case an OS drops an fs.watch event
+    this._pollTimer = setInterval(() => {
+      this.syncFromDisk({ recoverOrphans: true, emitEvents: true }).catch(() => {});
+    }, 3000);
+    this._pollTimer.unref?.();
+  }
+
+  stopWatching() {
+    if (this._syncDebounce) {
+      clearTimeout(this._syncDebounce);
+      this._syncDebounce = null;
+    }
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    for (const w of this._watchers) {
+      try { w.close(); } catch { /* ignore */ }
+    }
+    this._watchers = [];
+  }
+
   async reconfigureDataRoot(newDataRoot) {
     if (path.resolve(newDataRoot) === path.resolve(this.dataRoot)) return;
-    if (this.active || this.queue.length || this.uploads.size) {
+    if (this.activeLocalJobId || this.localQueue.length || this.uploads.size) {
       throw hostError('conflict', '진행 중이거나 대기 중인 작업이 있어 데이터 폴더를 변경할 수 없습니다.');
     }
-    this.dataRoot = newDataRoot;
-    this.inputRoot = path.join(this.dataRoot, 'input');
-    this.outputRoot = path.join(this.dataRoot, 'output');
-    this.jobsRoot = path.join(this.dataRoot, 'jobs');
-    this.uploadsRoot = path.join(this.dataRoot, 'uploads');
-    this.logsRoot = path.join(this.dataRoot, 'logs');
+    const wasWatching = this._watchers.length > 0 || Boolean(this._pollTimer);
+    this.stopWatching();
+    this._setDirs(newDataRoot);
     await this.init();
+    if (wasWatching) this.startWatching();
     this.emit('changed', { reason: 'reconfigured' });
   }
 
-  _persist(job) {
-    return atomicJSON(path.join(this.jobsRoot, `${job.id}.json`), job);
+  async _persist(job, bumpRev = true) {
+    await atomicJSON(path.join(this.jobsRoot, `${job.id}.json`), job);
+    if (bumpRev) await this._touchRev();
   }
 
-  _assertQueueCapacity() {
+  async markReplyDelivered(jobId) {
+    const job = this.jobs.get(jobId);
+    if (!job || job.replyDelivered) return false;
+    job.replyDelivered = true;
+    await this._persist(job, false);
+    return true;
+  }
+
+  async _assertQueueCapacity() {
     if (!this.accepting) {
-      throw hostError('unavailable', '업스케일러 워커가 종료 중입니다.');
+      throw hostError('unavailable', '업스케일러가 종료 중입니다.');
     }
-    if (this.queue.length + (this.active ? 1 : 0) + this.uploads.size >= MAX_JOBS) {
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    let inFlight = this.uploads.size;
+    for (const job of this.jobs.values()) {
+      if (job.status === 'queued' || job.status === 'running') inFlight++;
+    }
+    if (inFlight >= MAX_JOBS) {
       throw hostError('rate_limited', '대기열이 가득 찼습니다. 작업 완료 후 등록해 주세요.');
     }
   }
@@ -147,7 +304,15 @@ export class UpscaleEngine extends EventEmitter {
     return runtime;
   }
 
+  _globalQueuedIds() {
+    return [...this.jobs.values()]
+      .filter(j => j.status === 'queued')
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      .map(j => j.id);
+  }
+
   publicJob(job) {
+    const queuedIds = job.status === 'queued' ? this._globalQueuedIds() : null;
     return {
       id: job.id,
       originalName: job.originalName,
@@ -161,7 +326,7 @@ export class UpscaleEngine extends EventEmitter {
       image: job.image,
       error: job.error || null,
       caller: job.caller || { kind: 'panel', label: '패널' },
-      queuePosition: job.status === 'queued' ? this.queue.indexOf(job.id) + 1 : null,
+      queuePosition: queuedIds ? Math.max(1, queuedIds.indexOf(job.id) + 1) : null,
       results: (job.results || []).map((r, index) => ({
         index,
         model: r.model,
@@ -200,14 +365,21 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   getQueueSummary() {
-    const busy = this.active ? 1 : 0;
-    const waiting = this.queue.length;
-    const total = this.jobs.size;
+    let active = null;
+    let busy = 0;
+    let waiting = 0;
     let completed = 0;
     for (const j of this.jobs.values()) {
-      if (j.status === 'completed') completed++;
+      if (j.status === 'running') {
+        busy++;
+        if (!active) active = j.id;
+      } else if (j.status === 'queued') {
+        waiting++;
+      } else if (j.status === 'completed') {
+        completed++;
+      }
     }
-    return { active: this.active, busy, waiting, total, completed, maxQueued: MAX_JOBS };
+    return { active, busy, waiting, total: this.jobs.size, completed, maxQueued: MAX_JOBS };
   }
 
   async _validateImageFile(sourcePath, previewPath, runtime) {
@@ -231,7 +403,7 @@ export class UpscaleEngine extends EventEmitter {
 
   async beginUpload({ name, model, tile, totalBytes }) {
     this._requireReadyRuntime();
-    this._assertQueueCapacity();
+    await this._assertQueueCapacity();
     await this._assertDiskSpace();
     const { model: validModel, tile: validTile } = this._validateParams(model, tile);
     const originalName = safeName(name);
@@ -307,6 +479,8 @@ export class UpscaleEngine extends EventEmitter {
       const image = await this._validateImageFile(source, preview, runtime);
       const job = {
         id,
+        ownerId: this.ownerId,
+        ownerPid: process.pid,
         source,
         externalInputPath: null,
         requestedOutputPath: null,
@@ -319,11 +493,12 @@ export class UpscaleEngine extends EventEmitter {
         status: 'queued',
         caller: { kind: 'panel', label: '패널' },
         replyTerminalId: null,
+        replyDelivered: false,
         results: [],
       };
       await this._persist(job);
       this.jobs.set(id, job);
-      this.queue.push(id);
+      this.localQueue.push(id);
       this.emit('changed', { reason: 'enqueued', jobId: id });
       setImmediate(() => this._pump());
       return this.publicJob(job);
@@ -341,11 +516,11 @@ export class UpscaleEngine extends EventEmitter {
     model,
     tile,
     overwrite = false,
-    caller = { kind: 'mcp', label: 'MCP 세션' },
+    caller = { kind: 'mcp', label: '세션/봇 MCP' },
     replyTerminalId = null,
   }) {
     const runtime = this._requireReadyRuntime();
-    this._assertQueueCapacity();
+    await this._assertQueueCapacity();
     await this._assertDiskSpace();
     const { model: validModel, tile: validTile } = this._validateParams(model, tile);
 
@@ -383,6 +558,8 @@ export class UpscaleEngine extends EventEmitter {
       const image = await this._validateImageFile(source, preview, runtime);
       const job = {
         id,
+        ownerId: this.ownerId,
+        ownerPid: process.pid,
         source,
         externalInputPath: resolvedInput,
         requestedOutputPath: outputPath ? path.resolve(String(outputPath)) : null,
@@ -395,11 +572,12 @@ export class UpscaleEngine extends EventEmitter {
         status: 'queued',
         caller,
         replyTerminalId: replyTerminalId ? String(replyTerminalId) : null,
+        replyDelivered: false,
         results: [],
       };
       await this._persist(job);
       this.jobs.set(id, job);
-      this.queue.push(id);
+      this.localQueue.push(id);
       this.emit('changed', { reason: 'enqueued', jobId: id });
       setImmediate(() => this._pump());
       return this.publicJob(job);
@@ -409,14 +587,33 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
-  waitForJob(jobId, signal) {
-    const existing = this.jobs.get(jobId);
+  async waitForJob(jobId, signal) {
+    let existing = this.jobs.get(jobId);
+    if (!existing || existing.ownerId !== this.ownerId) {
+      await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+      existing = this.jobs.get(jobId);
+    }
     if (!existing) {
-      return Promise.reject(hostError('invalid_params', `작업을 찾을 수 없습니다: ${jobId}`));
+      throw hostError('invalid_params', `작업을 찾을 수 없습니다: ${jobId}`);
     }
     if (['completed', 'failed', 'interrupted'].includes(existing.status)) {
-      return Promise.resolve(this.publicJob(existing));
+      return this.publicJob(existing);
     }
+
+    // If owned by another process (cross-process wait), poll disk until terminal
+    if (existing.ownerId !== this.ownerId) {
+      while (true) {
+        if (signal?.aborted) throw hostError('cancelled', '작업 대기가 취소되었습니다.');
+        await sleep(200);
+        await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+        const latest = this.jobs.get(jobId);
+        if (!latest) throw hostError('invalid_params', `작업이 삭제되었습니다: ${jobId}`);
+        if (['completed', 'failed', 'interrupted'].includes(latest.status)) {
+          return this.publicJob(latest);
+        }
+      }
+    }
+
     return new Promise((resolve, reject) => {
       const list = this.waiters.get(jobId) || [];
       const entry = { resolve, reject };
@@ -474,11 +671,10 @@ export class UpscaleEngine extends EventEmitter {
       if (!job.overwriteOutput) {
         try {
           await fs.access(targetFile);
-          // File exists and overwrite is false -> add unique suffix rather than silently overwriting
           const parsed = path.parse(targetFile);
           targetFile = path.join(parsed.dir, `${parsed.name}-${Date.now()}${parsed.ext}`);
         } catch {
-          // Does not exist, safe to write
+          // Safe to write
         }
       }
       await fs.copyFile(result.output, targetFile);
@@ -487,15 +683,18 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async _pump() {
-    if (this.active || !this.queue.length || !this.accepting) return;
-    const jobId = this.queue.shift();
+    if (this.activeLocalJobId || !this.localQueue.length || !this.accepting) return;
+    const jobId = this.localQueue.shift();
     const job = this.jobs.get(jobId);
     if (!job) {
       setImmediate(() => this._pump());
       return;
     }
-    this.active = jobId;
+    this.activeLocalJobId = jobId;
+    let lock = null;
     try {
+      // Cross-process single-GPU lock ensures UI worker & all stdio MCP processes never collide on VRAM
+      lock = await this.gpuLock.acquire({ jobId: job.id, ownerId: this.ownerId });
       const runtime = this._requireReadyRuntime();
       job.status = 'running';
       job.startedAt = nowIso();
@@ -525,7 +724,7 @@ export class UpscaleEngine extends EventEmitter {
               job.results.push(r);
             }
           } catch {
-            // Ignore diagnostic text lines
+            // Ignore non-JSON diagnostic lines
           }
         },
       });
@@ -557,9 +756,10 @@ export class UpscaleEngine extends EventEmitter {
       try {
         await this._persist(job);
       } catch { /* ignore */ }
-      this.active = null;
+      if (lock) await lock.release().catch(() => {});
+      this.activeLocalJobId = null;
       this._settleWaiters(job);
-      this.emit('jobFinished', { job: this.publicJob(job), replyTerminalId: job.replyTerminalId });
+      this.emit('jobFinished', { job: this.publicJob(job), rawJob: job });
       this.emit('changed', { reason: job.status, jobId });
       setImmediate(() => this._pump());
     }
@@ -567,28 +767,34 @@ export class UpscaleEngine extends EventEmitter {
 
   async deleteJob(jobId) {
     if (!idValid(jobId)) throw hostError('invalid_params', '유효하지 않은 작업 ID입니다.');
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
     const job = this.jobs.get(jobId);
     if (!job) throw hostError('invalid_params', '작업을 찾을 수 없습니다.');
-    if (this.active === job.id || !['completed', 'failed', 'interrupted'].includes(job.status)) {
+    if (this.activeLocalJobId === job.id || !['completed', 'failed', 'interrupted'].includes(job.status)) {
       throw hostError('conflict', '대기 또는 처리 중인 작업은 완료된 뒤 삭제할 수 있습니다.');
     }
     await fs.rm(path.join(this.jobsRoot, `${job.id}.json`), { force: true });
     this.jobs.delete(job.id);
+    await this._touchRev();
     this.emit('changed', { reason: 'deleted', jobId });
     return { ok: true };
   }
 
   async clearCompletedJobs() {
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
     let removed = 0;
     for (const job of [...this.jobs.values()]) {
-      if (this.active === job.id) continue;
+      if (this.activeLocalJobId === job.id) continue;
       if (['completed', 'failed', 'interrupted'].includes(job.status)) {
         await fs.rm(path.join(this.jobsRoot, `${job.id}.json`), { force: true });
         this.jobs.delete(job.id);
         removed++;
       }
     }
-    if (removed > 0) this.emit('changed', { reason: 'cleared' });
+    if (removed > 0) {
+      await this._touchRev();
+      this.emit('changed', { reason: 'cleared' });
+    }
     return { ok: true, removed };
   }
 
@@ -634,6 +840,7 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async getImageInfo({ jobId, kind, resultIndex = 0 }) {
+    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false });
     const asset = this._resolveImageAsset(jobId, kind, resultIndex);
     const stat = await fs.stat(asset.filePath);
     return {
@@ -645,6 +852,7 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async readImageChunk({ jobId, kind, resultIndex = 0, offset = 0, length = CHUNK_RAW_BYTES }) {
+    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false });
     const asset = this._resolveImageAsset(jobId, kind, resultIndex);
     const start = Math.max(0, Number(offset) || 0);
     const len = Math.max(1, Math.min(CHUNK_RAW_BYTES, Number(length) || CHUNK_RAW_BYTES));
@@ -672,8 +880,9 @@ export class UpscaleEngine extends EventEmitter {
 
   async shutdown() {
     this.accepting = false;
+    this.stopWatching();
     for (const [jobId, list] of this.waiters.entries()) {
-      for (const w of list) w.reject(hostError('unavailable', '플러그인 워커가 종료되었습니다.'));
+      for (const w of list) w.reject(hostError('unavailable', '업스케일러 프로세스가 종료되었습니다.'));
       this.waiters.delete(jobId);
     }
   }

@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "upscale-canva",
   "name": "UpscaleCanva",
-  "version": "0.1.0",
-  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. 별도 서버 없이 Orca 패널 UI와 세션/봇용 내장 MCP 도구를 함께 제공합니다.",
+  "version": "0.2.0",
+  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 서버/포트 없이 Orca 패널 UI와 온디맨드 stdio MCP·파일 락 단일 GPU 큐로 동작합니다.",
   "author": {
     "name": "MazeLine",
     "url": "https://www.mazeline.tech/"
@@ -132,21 +132,16 @@
         "description": "이미지 업스케일 작업이 완료되거나 실패했을 때 데스크톱 알림을 표시합니다.",
         "type": "boolean",
         "default": true
-      },
-      {
-        "key": "mcpPort",
-        "title": "내장 MCP 서버 포트 (127.0.0.1)",
-        "description": "세션과 봇이 호출하는 로컬 Streamable HTTP MCP 서버 포트입니다. 기본값 47861 변경 시 manifest의 URL과 맞춰야 합니다.",
-        "type": "integer",
-        "default": 47861,
-        "minimum": 1024,
-        "maximum": 65535
       }
     ],
     "mcpServers": [
       {
         "name": "upscale-canva",
-        "url": "http://127.0.0.1:47861/mcp"
+        "command": "node",
+        "args": [
+          "-e",
+          "const fs=require('fs'),p=require('path'),o=require('os'),u=require('url'),l=p.resolve('src/mcp-stdio.mjs'),b=process.platform==='win32'?p.join(process.env.LOCALAPPDATA||p.join(o.homedir(),'AppData','Local'),'OrcaUpscaleCanva'):p.join(o.homedir(),'.local','share','orca-upscale-canva'),f=p.join(b,'plugin-pointer.json'),e=fs.existsSync(l)?l:JSON.parse(fs.readFileSync(f,'utf8')).mcpEntry;import(u.pathToFileURL(e).href).then(m=>m.runStdioServer())"
+        ]
       }
     ]
   }
