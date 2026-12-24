@@ -14,6 +14,77 @@
       },
       "releases": [
         {
+          "version": "0.5.0",
+          "commit": "644f9fd2c9e475ab781e555c33515a07e5d1bfda",
+          "contentHash": "8a8364e54e6c618745ddde67e71f63c6420f579a3c2104412ffc0ab42439875b",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "UpscaleCanva",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "UpscaleCanva"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 런타임 및 MCP 상태 보기"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 로컬 CUDA 런타임 설치/복구"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 이미지 업스케일 실행"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 완료된 작업 내역 비우기"
+            },
+            {
+              "kind": "customEditors",
+              "name": "UpscaleCanva",
+              "detail": ".upscalecanva"
+            },
+            {
+              "kind": "newFiles",
+              "name": "UpscaleCanva 작업실",
+              "detail": ".upscalecanva"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "UpscaleCanva"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "upscale-canva",
+              "detail": "node -e const fs=require('fs'),p=require('path'),o=require('os'),u=require('url'),l=p.resolve('src/mcp-stdio.mjs'),b=process.platform==='win32'?p.join(process.…"
+            }
+          ],
+          "capabilities": [
+            "settings:own",
+            "storage:own",
+            "notifications:show",
+            "workspace:read",
+            "terminal:send"
+          ],
+          "fileTypes": [
+            "upscalecanva"
+          ],
+          "editorFileTypes": [
+            "upscalecanva"
+          ],
+          "images": {
+            "icon": {
+              "path": "OrcaUpscaleCanva/assets/icon.png",
+              "alt": "UpscaleCanva",
+              "sha256": "b86af834bf9252f9342603873e065babb38c03d2426dc48cdca1779992f91937",
+              "width": 256,
+              "height": 256
+            }
+          }
+        },
+        {
           "version": "0.4.1",
           "commit": "b70ce85b4d00113bbc85d48b426c51ccb863f61f",
           "contentHash": "8d57184de1ac0e5c21b1cb5c1fec67b910c43919861328aed3fa08323bda8ead",
