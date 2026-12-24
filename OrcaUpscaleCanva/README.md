@@ -31,6 +31,7 @@ orca plugin install jplee.upscale-canva --json
 ```
 
 설치 후 확인:
+- 탭 바 **`+` 메뉴**: **UpscaleCanva 작업실**(`U` 아이콘) 자동 등록 → 클릭 시 메인 영역에 넓은 새 탭으로 실행
 - 우측 사이드바: **UpscaleCanva** 패널 아이콘 표시
 - 하단 상태바: **⚡ UpscaleCanva** 상태 표시
 - **Settings → MCP servers → From plugins**: **`upscale-canva`** 자동 등록 (`enabledForNewWorkspaces: true`)
@@ -48,9 +49,10 @@ orca plugin install jplee.upscale-canva --json
 
 ---
 
-## 3. 사이드바 패널 UI 사용법
+## 3. UI 사용법 (새 탭 작업실 & 사이드바 패널)
 
-Orca 우측 사이드바에서 **UpscaleCanva** 탭을 엽니다. (또는 `orca plugin open jplee.upscale-canva --panel studio`)
+- **메인 새 탭으로 넓게 열기 (추천)**: 상단 탭 바 **`+` 버튼** → **`U` (UpscaleCanva 작업실)** 클릭 시 스탠드얼론과 동일한 넓은 2열 화면으로 열립니다.
+- **우측 사이드바로 열기**: 우측 사이드바에서 **UpscaleCanva** 탭을 엽니다. (또는 `orca plugin open jplee.upscale-canva --panel studio`)
 
 ### 01 이미지 등록
 - **파일 추가**: PNG / JPEG / WebP 파일을 클릭 선택하거나 드래그 앤 드롭 (파일당 최대 32MB · 1,600만 픽셀 이하 · 한 번에 최대 8장)

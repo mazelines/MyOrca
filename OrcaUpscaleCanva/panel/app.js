@@ -781,6 +781,10 @@ async function refreshJobs() {
 }
 
 async function boot() {
+  // Complete document handshake cleanly when opened as a main editor tab via the + menu
+  if (window.orca?.document?.onDidChange) {
+    window.orca.document.onDidChange(() => {});
+  }
   if (window.orca?.plugin?.on) {
     window.orca.plugin.on('jobs.changed', payload => {
       if (Array.isArray(payload?.jobs)) renderJobs(payload.jobs);
