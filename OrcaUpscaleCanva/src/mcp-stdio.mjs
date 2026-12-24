@@ -31,8 +31,8 @@ export function buildToolDefinitions() {
       name: 'upscale_image',
       description:
         'Upscale a local PNG, JPEG, or WebP image by exactly 2x using local NVIDIA CUDA Real-ESRGAN. ' +
-        'Preserves 8-bit RGB/RGBA ICC profile and upscales alpha channel separately. ' +
-        'Shares a file-locked single GPU queue with the UpscaleCanva Orca panel and returns output file path(s) directly to the calling session or bot.',
+        'Jobs are queued into the Orca UpscaleCanva plugin worker (supports configurable parallel GPU execution and true async wait=false handoff). ' +
+        'Preserves 8-bit RGB/RGBA ICC profile and upscales alpha channel separately.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -64,7 +64,7 @@ export function buildToolDefinitions() {
             default: true,
             description:
               'When true (default), waits until GPU inference finishes and returns the completed output paths directly. ' +
-              'When false, returns immediately with jobId so you can check later via get_upscale_job.',
+              'When false, hands off to the Orca plugin worker queue and returns immediately with jobId so the bot can keep working while GPU runs in the background.',
           },
           overwrite: {
             type: 'boolean',
@@ -77,7 +77,7 @@ export function buildToolDefinitions() {
           },
           replyTerminalId: {
             type: 'string',
-            description: 'Optional Orca terminalId to receive a completion message automatically via the Orca plugin worker.',
+            description: 'Optional Orca terminalId to receive a completion message automatically when the plugin worker finishes.',
           },
         },
       },
@@ -85,7 +85,7 @@ export function buildToolDefinitions() {
     {
       name: 'upscale_batch',
       description:
-        `Upscale up to ${MAX_BATCH} local images sequentially on the local GPU and return all output paths directly to the calling session or bot.`,
+        `Queue up to ${MAX_BATCH} local images into the Orca plugin worker's parallel GPU queue and return all output paths.`,
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -113,7 +113,7 @@ export function buildToolDefinitions() {
     },
     {
       name: 'get_upscale_job',
-      description: 'Inspect the status and output file paths of a previously queued UpscaleCanva job.',
+      description: 'Inspect the status and output file paths of a queued/running/completed UpscaleCanva job.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -123,7 +123,7 @@ export function buildToolDefinitions() {
           wait: {
             type: 'boolean',
             default: false,
-            description: 'When true, waits until the job finishes before returning.',
+            description: 'When true, waits until the plugin worker finishes the job before returning.',
           },
         },
       },
@@ -142,7 +142,7 @@ export function buildToolDefinitions() {
     },
     {
       name: 'get_upscale_status',
-      description: 'Check local CUDA runtime readiness, detected GPU, shared queue state, and configured directories.',
+      description: 'Check local CUDA runtime readiness, detected GPU, plugin worker queue status, concurrency limit, and paths.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -176,7 +176,7 @@ function formatJobSummary(job) {
   if (job.status === 'failed') {
     return `업스케일 실패 (${job.originalName}, jobId: ${job.id}): ${job.error || '알 수 없는 오류'}`;
   }
-  return `업스케일 작업 등록됨 (${job.originalName}, jobId: ${job.id}, 상태: ${job.status}${job.queuePosition ? `, 대기 ${job.queuePosition}번째` : ''})`;
+  return `업스케일 작업 큐 등록됨 (${job.originalName}, jobId: ${job.id}, 상태: ${job.status}${job.queuePosition ? `, 대기 ${job.queuePosition}번째` : ''})`;
 }
 
 export function createStdioMcpHandler({
@@ -195,11 +195,14 @@ export function createStdioMcpHandler({
 
     if (name === 'get_upscale_status') {
       const runtime = args.refresh || !getRuntime() ? await refreshRuntime() : getRuntime();
-      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
+      const workerAlive = await engine.isQueueWorkerAlive();
       const payload = {
         service: 'upscale-canva',
         transport: 'stdio',
         version: PLUGIN_VERSION,
+        queueOwner: workerAlive ? 'orca-plugin-worker' : 'local-fallback',
+        workerAlive,
         runtime,
         queue: engine.getQueueSummary(),
         models: MODEL_NAMES,
@@ -221,7 +224,7 @@ export function createStdioMcpHandler({
     }
 
     if (name === 'list_upscale_jobs') {
-      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
       const jobs = engine.listJobs(args.limit ?? 20, args.status ?? null);
       const payload = { jobs, queue: engine.getQueueSummary() };
       return {
@@ -232,7 +235,7 @@ export function createStdioMcpHandler({
 
     if (name === 'get_upscale_job') {
       const jobId = String(args.jobId || '');
-      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+      await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
       let job = engine.getJob(jobId);
       if (!job) {
         return {
@@ -252,6 +255,7 @@ export function createStdioMcpHandler({
 
     if (name === 'upscale_image') {
       if (!getRuntime()?.ready) await refreshRuntime();
+      const wait = args.wait !== false;
       const caller = {
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 MCP',
@@ -264,8 +268,9 @@ export function createStdioMcpHandler({
         overwrite: Boolean(args.overwrite),
         caller,
         replyTerminalId: args.replyTerminalId || null,
+        preferWorkerQueue: true,
+        requireWorker: !wait,
       });
-      const wait = args.wait !== false;
       const finalJob = wait ? await engine.waitForJob(queued.id) : queued;
       return {
         isError: finalJob.status === 'failed',
@@ -283,6 +288,7 @@ export function createStdioMcpHandler({
           content: [{ type: 'text', text: `inputPaths는 1개 이상 ${MAX_BATCH}개 이하의 배열이어야 합니다.` }],
         };
       }
+      const wait = args.wait !== false;
       const caller = {
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 배치',
@@ -299,10 +305,11 @@ export function createStdioMcpHandler({
             overwrite: Boolean(args.overwrite),
             caller,
             replyTerminalId: args.replyTerminalId || null,
+            preferWorkerQueue: true,
+            requireWorker: !wait,
           })
         );
       }
-      const wait = args.wait !== false;
       const results = wait ? await Promise.all(queuedJobs.map(j => engine.waitForJob(j.id))) : queuedJobs;
       const failedCount = results.filter(j => j.status === 'failed').length;
       const summary = results.map(formatJobSummary).join('\n');
@@ -351,7 +358,7 @@ export function createStdioMcpHandler({
           serverInfo: { name: 'upscale-canva', version: PLUGIN_VERSION },
           instructions:
             'Use upscale_image or upscale_batch to upscale local PNG/JPEG/WebP images 2x on the local NVIDIA GPU. ' +
-            'GPU execution is serialized across processes via file lock and synced live to the Orca UpscaleCanva panel.',
+            'Jobs are managed by the Orca plugin worker parallel GPU queue (supports async wait=false handoff and live UI sync).',
         },
       };
     }
@@ -397,6 +404,8 @@ export async function runStdioServer() {
   let runtimeState = null;
   const engine = new UpscaleEngine({
     pluginRoot,
+    role: 'client',
+    maxConcurrency: Number(settings.maxConcurrency) || 2,
     dataRoot: resolveDataRoot(settings),
     getRuntime: () => runtimeState,
   });
@@ -404,6 +413,7 @@ export async function runStdioServer() {
 
   const refreshRuntime = async () => {
     settings = await loadSettings();
+    engine.setMaxConcurrency(Number(settings.maxConcurrency) || 2);
     runtimeState = await detectRuntime(settings, pluginRoot);
     return runtimeState;
   };

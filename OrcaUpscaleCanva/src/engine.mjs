@@ -16,8 +16,11 @@ import {
   nowIso,
   safeName,
 } from './constants.mjs';
-import { GpuFileLock } from './gpu-lock.mjs';
+import { GpuSlotPool } from './gpu-lock.mjs';
 import { runProcess } from './runtime.mjs';
+
+const WORKER_HEARTBEAT_MS = 5_000;
+const WORKER_STALE_MS = 20_000;
 
 async function atomicJSON(file, data) {
   const temp = `${file}.${randomUUID()}.tmp`;
@@ -46,20 +49,23 @@ export class UpscaleEngine extends EventEmitter {
     this.dataRoot = options.dataRoot;
     this.processRunner = options.processRunner || runProcess;
     this.checkDiskSpace = options.checkDiskSpace ?? true;
-    this.ownerId = options.ownerId || `proc-${process.pid}-${randomUUID().slice(0, 8)}`;
+    // role: 'worker' owns & executes the shared parallel FIFO queue; 'client' (stdio MCP) submits jobs to the worker
+    this.role = options.role || 'worker';
+    this.maxConcurrency = Math.max(1, Math.min(4, Number(options.maxConcurrency) || 2));
+    this.ownerId = options.ownerId || `${this.role}-${process.pid}-${randomUUID().slice(0, 8)}`;
 
     this._setDirs(this.dataRoot);
 
     this.jobs = new Map();
-    this.localQueue = [];
     this.uploads = new Map();
     this.waiters = new Map();
-    this.activeLocalJobId = null;
+    this.activeJobIds = new Set();
     this.accepting = true;
     this.initialized = false;
     this._watchers = [];
     this._syncDebounce = null;
     this._pollTimer = null;
+    this._heartbeatTimer = null;
   }
 
   _setDirs(root) {
@@ -72,7 +78,18 @@ export class UpscaleEngine extends EventEmitter {
     this.queueRoot = path.join(this.dataRoot, 'queue');
     this.eventsRoot = path.join(this.dataRoot, 'events');
     this.revFile = path.join(this.eventsRoot, 'state.rev');
-    this.gpuLock = new GpuFileLock(path.join(this.queueRoot, 'gpu.lock'));
+    this.workerAliveFile = path.join(this.queueRoot, 'worker.json');
+    this.slotPool = new GpuSlotPool(path.join(this.queueRoot, 'slots'), {
+      maxConcurrency: this.maxConcurrency,
+    });
+  }
+
+  setMaxConcurrency(n) {
+    this.maxConcurrency = Math.max(1, Math.min(4, Number(n) || 2));
+    this.slotPool.setMaxConcurrency(this.maxConcurrency);
+    if (this.role === 'worker' && this.accepting) {
+      setImmediate(() => this._pump());
+    }
   }
 
   async _ensureDirs() {
@@ -100,13 +117,67 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
+  async _writeWorkerHeartbeat() {
+    if (this.role !== 'worker') return;
+    try {
+      await atomicJSON(this.workerAliveFile, {
+        pid: process.pid,
+        ownerId: this.ownerId,
+        maxConcurrency: this.maxConcurrency,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // Ignore transient heartbeat errors
+    }
+  }
+
+  async isQueueWorkerAlive() {
+    if (this.role === 'worker' && this.accepting) return true;
+    try {
+      const raw = await fs.readFile(this.workerAliveFile, 'utf8');
+      const info = JSON.parse(raw);
+      if (!info?.pid || !isProcessAlive(info.pid)) return false;
+      return Date.now() - Number(info.updatedAt || 0) <= WORKER_STALE_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  startWorkerHeartbeat() {
+    if (this.role !== 'worker') return;
+    this.stopWorkerHeartbeat();
+    void this._writeWorkerHeartbeat();
+    this._heartbeatTimer = setInterval(() => {
+      void this._writeWorkerHeartbeat();
+    }, WORKER_HEARTBEAT_MS);
+    this._heartbeatTimer.unref?.();
+  }
+
+  stopWorkerHeartbeat() {
+    if (this._heartbeatTimer) {
+      clearInterval(this._heartbeatTimer);
+      this._heartbeatTimer = null;
+    }
+  }
+
+  async _removeWorkerHeartbeat() {
+    if (this.role !== 'worker') return;
+    try {
+      const raw = await fs.readFile(this.workerAliveFile, 'utf8');
+      const info = JSON.parse(raw);
+      if (info?.ownerId === this.ownerId) {
+        await fs.rm(this.workerAliveFile, { force: true });
+      }
+    } catch {
+      // Ignore if absent
+    }
+  }
+
   async init() {
     await this._ensureDirs();
     this.jobs.clear();
-    this.localQueue.length = 0;
-    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
 
-    // Only clean stale temp upload dirs when no uploads are active in this process
     try {
       const stale = await fs.readdir(this.uploadsRoot);
       const cutoff = Date.now() - 10 * 60 * 1000;
@@ -119,9 +190,25 @@ export class UpscaleEngine extends EventEmitter {
       }
     } catch { /* ignore */ }
     this.initialized = true;
+
+    if (this.role === 'worker' && this._hasRunnableQueuedJob()) {
+      setImmediate(() => this._pump());
+    }
   }
 
-  async syncFromDisk({ recoverOrphans = true, emitEvents = true } = {}) {
+  _hasRunnableQueuedJob() {
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'queued' || this.activeJobIds.has(job.id)) continue;
+      if (this.role === 'worker') {
+        if (job.dispatchMode !== 'local-fallback' || job.ownerId === this.ownerId) return true;
+      } else if (job.dispatchMode === 'local-fallback' && job.ownerId === this.ownerId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async syncFromDisk({ recoverOrphans = true, emitEvents = true, triggerPump = true } = {}) {
     await this._ensureDirs();
     const entries = await fs.readdir(this.jobsRoot);
     const seenIds = new Set();
@@ -140,23 +227,36 @@ export class UpscaleEngine extends EventEmitter {
       if (!idValid(job.id)) continue;
       seenIds.add(job.id);
 
-      // Recover jobs whose owning process died without finishing
-      if (recoverOrphans && ['queued', 'running', 'uploading'].includes(job.status)) {
-        const ownerAlive = job.ownerPid ? isProcessAlive(job.ownerPid) : false;
-        const ownedBySelf = job.ownerId === this.ownerId;
-        if (!ownerAlive && !ownedBySelf) {
-          job.status = 'interrupted';
-          job.error = '작업을 처리하던 프로세스가 종료되었습니다. 원본을 다시 등록해 주세요.';
-          job.finishedAt = nowIso();
-          await this._persist(job, false).catch(() => {});
-        }
+      // Never overwrite a job currently executing in this process with an older disk snapshot
+      if (this.activeJobIds.has(job.id)) {
+        continue;
       }
 
       const prev = this.jobs.get(job.id);
-      // Never overwrite an in-flight job owned by this process with an older on-disk snapshot
-      if (prev && prev.ownerId === this.ownerId && (this.activeLocalJobId === job.id || this.localQueue.includes(job.id))) {
-        continue;
+
+      // Recover jobs whose executor process died while running, or local-fallback jobs whose submitter died.
+      // Worker-dispatched queued jobs stay alive after the submitting stdio MCP process exits!
+      if (recoverOrphans) {
+        if (job.status === 'running' || job.status === 'uploading') {
+          const execPid = job.executorPid || job.ownerPid;
+          const alive = execPid ? isProcessAlive(execPid) : false;
+          if (!alive) {
+            job.status = 'interrupted';
+            job.error = '작업을 처리하던 프로세스가 종료되었습니다. 원본을 다시 등록해 주세요.';
+            job.finishedAt = nowIso();
+            await this._persist(job, false).catch(() => {});
+          }
+        } else if (job.status === 'queued' && job.dispatchMode === 'local-fallback') {
+          const ownerAlive = job.ownerPid ? isProcessAlive(job.ownerPid) : false;
+          if (!ownerAlive && job.ownerId !== this.ownerId) {
+            job.status = 'interrupted';
+            job.error = '작업을 요청한 프로세스가 종료되었습니다. 원본을 다시 등록해 주세요.';
+            job.finishedAt = nowIso();
+            await this._persist(job, false).catch(() => {});
+          }
+        }
       }
+
       const prevSig = prev ? JSON.stringify(prev) : null;
       const nextSig = JSON.stringify(job);
       if (prevSig !== nextSig) {
@@ -174,7 +274,7 @@ export class UpscaleEngine extends EventEmitter {
 
     for (const existingId of [...this.jobs.keys()]) {
       if (!seenIds.has(existingId)) {
-        if (this.activeLocalJobId === existingId || this.localQueue.includes(existingId)) continue;
+        if (this.activeJobIds.has(existingId)) continue;
         this.jobs.delete(existingId);
         changed = true;
       }
@@ -188,6 +288,11 @@ export class UpscaleEngine extends EventEmitter {
         this.emit('changed', { reason: 'sync' });
       }
     }
+
+    if (triggerPump && this.role === 'worker' && this.accepting && this._hasRunnableQueuedJob()) {
+      setImmediate(() => this._pump());
+    }
+
     return changed;
   }
 
@@ -197,8 +302,8 @@ export class UpscaleEngine extends EventEmitter {
       if (this._syncDebounce) clearTimeout(this._syncDebounce);
       this._syncDebounce = setTimeout(() => {
         this._syncDebounce = null;
-        this.syncFromDisk({ recoverOrphans: true, emitEvents: true }).catch(() => {});
-      }, 80);
+        this.syncFromDisk({ recoverOrphans: true, emitEvents: true, triggerPump: true }).catch(() => {});
+      }, 40);
     };
 
     for (const dir of [this.eventsRoot, this.jobsRoot]) {
@@ -207,14 +312,13 @@ export class UpscaleEngine extends EventEmitter {
         watcher.on('error', () => {});
         this._watchers.push(watcher);
       } catch {
-        // Fallback polling timer still keeps sync alive
+        // Safety-net polling timer covers OS watch failures
       }
     }
 
-    // Light safety-net poll (3s) in case an OS drops an fs.watch event
     this._pollTimer = setInterval(() => {
-      this.syncFromDisk({ recoverOrphans: true, emitEvents: true }).catch(() => {});
-    }, 3000);
+      this.syncFromDisk({ recoverOrphans: true, emitEvents: true, triggerPump: true }).catch(() => {});
+    }, 1500);
     this._pollTimer.unref?.();
   }
 
@@ -235,13 +339,17 @@ export class UpscaleEngine extends EventEmitter {
 
   async reconfigureDataRoot(newDataRoot) {
     if (path.resolve(newDataRoot) === path.resolve(this.dataRoot)) return;
-    if (this.activeLocalJobId || this.localQueue.length || this.uploads.size) {
-      throw hostError('conflict', '진행 중이거나 대기 중인 작업이 있어 데이터 폴더를 변경할 수 없습니다.');
+    if (this.activeJobIds.size > 0 || this.uploads.size) {
+      throw hostError('conflict', '진행 중인 작업이 있어 데이터 폴더를 변경할 수 없습니다.');
     }
     const wasWatching = this._watchers.length > 0 || Boolean(this._pollTimer);
+    const hadHeartbeat = Boolean(this._heartbeatTimer);
     this.stopWatching();
+    this.stopWorkerHeartbeat();
+    await this._removeWorkerHeartbeat();
     this._setDirs(newDataRoot);
     await this.init();
+    if (hadHeartbeat) this.startWorkerHeartbeat();
     if (wasWatching) this.startWatching();
     this.emit('changed', { reason: 'reconfigured' });
   }
@@ -263,7 +371,7 @@ export class UpscaleEngine extends EventEmitter {
     if (!this.accepting) {
       throw hostError('unavailable', '업스케일러가 종료 중입니다.');
     }
-    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
     let inFlight = this.uploads.size;
     for (const job of this.jobs.values()) {
       if (job.status === 'queued' || job.status === 'running') inFlight++;
@@ -304,15 +412,14 @@ export class UpscaleEngine extends EventEmitter {
     return runtime;
   }
 
-  _globalQueuedIds() {
+  _globalQueuedJobs() {
     return [...this.jobs.values()]
       .filter(j => j.status === 'queued')
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-      .map(j => j.id);
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
 
   publicJob(job) {
-    const queuedIds = job.status === 'queued' ? this._globalQueuedIds() : null;
+    const queuedIds = job.status === 'queued' ? this._globalQueuedJobs().map(j => j.id) : null;
     return {
       id: job.id,
       originalName: job.originalName,
@@ -320,6 +427,7 @@ export class UpscaleEngine extends EventEmitter {
       model: job.model,
       tile: job.tile,
       status: job.status,
+      dispatchMode: job.dispatchMode || 'worker',
       createdAt: job.createdAt,
       startedAt: job.startedAt || null,
       finishedAt: job.finishedAt || null,
@@ -365,21 +473,30 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   getQueueSummary() {
-    let active = null;
+    const activeIds = [];
     let busy = 0;
     let waiting = 0;
     let completed = 0;
     for (const j of this.jobs.values()) {
       if (j.status === 'running') {
         busy++;
-        if (!active) active = j.id;
+        activeIds.push(j.id);
       } else if (j.status === 'queued') {
         waiting++;
       } else if (j.status === 'completed') {
         completed++;
       }
     }
-    return { active, busy, waiting, total: this.jobs.size, completed, maxQueued: MAX_JOBS };
+    return {
+      active: activeIds[0] || null,
+      activeIds,
+      busy,
+      waiting,
+      total: this.jobs.size,
+      completed,
+      maxQueued: MAX_JOBS,
+      maxConcurrency: this.maxConcurrency,
+    };
   }
 
   async _validateImageFile(sourcePath, previewPath, runtime) {
@@ -481,6 +598,9 @@ export class UpscaleEngine extends EventEmitter {
         id,
         ownerId: this.ownerId,
         ownerPid: process.pid,
+        executorId: null,
+        executorPid: null,
+        dispatchMode: 'worker',
         source,
         externalInputPath: null,
         requestedOutputPath: null,
@@ -498,9 +618,8 @@ export class UpscaleEngine extends EventEmitter {
       };
       await this._persist(job);
       this.jobs.set(id, job);
-      this.localQueue.push(id);
       this.emit('changed', { reason: 'enqueued', jobId: id });
-      setImmediate(() => this._pump());
+      if (this.role === 'worker') setImmediate(() => this._pump());
       return this.publicJob(job);
     } catch (err) {
       this.uploads.delete(uploadId);
@@ -518,11 +637,22 @@ export class UpscaleEngine extends EventEmitter {
     overwrite = false,
     caller = { kind: 'mcp', label: '세션/봇 MCP' },
     replyTerminalId = null,
+    preferWorkerQueue = true,
+    requireWorker = false,
   }) {
     const runtime = this._requireReadyRuntime();
     await this._assertQueueCapacity();
     await this._assertDiskSpace();
     const { model: validModel, tile: validTile } = this._validateParams(model, tile);
+
+    const workerAlive = this.role === 'worker' || (preferWorkerQueue && (await this.isQueueWorkerAlive()));
+    if (requireWorker && !workerAlive) {
+      throw hostError(
+        'unavailable',
+        '비동기 큐 작업(wait: false)을 처리할 Orca UpscaleCanva 플러그인 워커가 실행 중이 아닙니다. Orca에서 플러그인이 활성화되어 있는지 확인해 주세요.'
+      );
+    }
+    const dispatchMode = workerAlive ? 'worker' : 'local-fallback';
 
     if (!inputPath || typeof inputPath !== 'string') {
       throw hostError('invalid_params', '입력 이미지 파일 경로(inputPath)를 지정해 주세요.');
@@ -560,6 +690,9 @@ export class UpscaleEngine extends EventEmitter {
         id,
         ownerId: this.ownerId,
         ownerPid: process.pid,
+        executorId: null,
+        executorPid: null,
+        dispatchMode,
         source,
         externalInputPath: resolvedInput,
         requestedOutputPath: outputPath ? path.resolve(String(outputPath)) : null,
@@ -577,9 +710,10 @@ export class UpscaleEngine extends EventEmitter {
       };
       await this._persist(job);
       this.jobs.set(id, job);
-      this.localQueue.push(id);
       this.emit('changed', { reason: 'enqueued', jobId: id });
-      setImmediate(() => this._pump());
+      if (this.role === 'worker' || dispatchMode === 'local-fallback') {
+        setImmediate(() => this._pump());
+      }
       return this.publicJob(job);
     } catch (err) {
       await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
@@ -589,8 +723,11 @@ export class UpscaleEngine extends EventEmitter {
 
   async waitForJob(jobId, signal) {
     let existing = this.jobs.get(jobId);
-    if (!existing || existing.ownerId !== this.ownerId) {
-      await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    const executedLocally =
+      this.role === 'worker' || (existing && existing.dispatchMode === 'local-fallback' && existing.ownerId === this.ownerId);
+
+    if (!existing || !executedLocally) {
+      await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
       existing = this.jobs.get(jobId);
     }
     if (!existing) {
@@ -600,12 +737,11 @@ export class UpscaleEngine extends EventEmitter {
       return this.publicJob(existing);
     }
 
-    // If owned by another process (cross-process wait), poll disk until terminal
-    if (existing.ownerId !== this.ownerId) {
+    if (!executedLocally) {
       while (true) {
         if (signal?.aborted) throw hostError('cancelled', '작업 대기가 취소되었습니다.');
-        await sleep(200);
-        await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+        await sleep(100);
+        await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
         const latest = this.jobs.get(jobId);
         if (!latest) throw hostError('invalid_params', `작업이 삭제되었습니다: ${jobId}`);
         if (['completed', 'failed', 'interrupted'].includes(latest.status)) {
@@ -682,24 +818,59 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
-  async _pump() {
-    if (this.activeLocalJobId || !this.localQueue.length || !this.accepting) return;
-    const jobId = this.localQueue.shift();
-    const job = this.jobs.get(jobId);
-    if (!job) {
-      setImmediate(() => this._pump());
-      return;
+  _pickNextRunnableJob() {
+    const queued = this._globalQueuedJobs();
+    for (const job of queued) {
+      if (this.activeJobIds.has(job.id)) continue;
+      if (this.role === 'worker') {
+        if (job.dispatchMode !== 'local-fallback' || job.ownerId === this.ownerId) {
+          return job;
+        }
+      } else if (job.dispatchMode === 'local-fallback' && job.ownerId === this.ownerId) {
+        return job;
+      }
     }
-    this.activeLocalJobId = jobId;
+    return null;
+  }
+
+  _pump() {
+    if (!this.accepting) return;
+    while (this.activeJobIds.size < this.maxConcurrency) {
+      const nextJob = this._pickNextRunnableJob();
+      if (!nextJob) break;
+      this.activeJobIds.add(nextJob.id);
+      void this._executeJob(nextJob).finally(() => {
+        this.activeJobIds.delete(nextJob.id);
+        if (this.accepting) setImmediate(() => this._pump());
+      });
+    }
+  }
+
+  async _executeJob(candidate) {
     let lock = null;
     try {
-      // Cross-process single-GPU lock ensures UI worker & all stdio MCP processes never collide on VRAM
-      lock = await this.gpuLock.acquire({ jobId: job.id, ownerId: this.ownerId });
+      lock = await this.slotPool.acquire({ jobId: candidate.id, ownerId: this.ownerId });
+      const jobFile = path.join(this.jobsRoot, `${candidate.id}.json`);
+      let job;
+      try {
+        job = JSON.parse(await fs.readFile(jobFile, 'utf8'));
+      } catch {
+        return;
+      }
+      if (job.status !== 'queued') {
+        this.jobs.set(job.id, job);
+        return;
+      }
+      this.jobs.set(job.id, job);
+
       const runtime = this._requireReadyRuntime();
       job.status = 'running';
+      job.executorId = this.ownerId;
+      job.executorPid = process.pid;
+      job.gpuSlot = lock.slot;
       job.startedAt = nowIso();
       await this._persist(job);
-      this.emit('changed', { reason: 'started', jobId });
+      this.emit('changed', { reason: 'started', jobId: job.id });
 
       const expectedOutDir = path.join(this.outputRoot, job.id);
       await fs.mkdir(expectedOutDir, { recursive: true });
@@ -733,7 +904,7 @@ export class UpscaleEngine extends EventEmitter {
       if (run.code !== 0 || job.results.length !== expectedCount) {
         throw new Error(
           /out of memory|CUDA OOM/i.test(run.stderr)
-            ? 'GPU 메모리가 부족합니다. 타일을 줄이거나 다른 GPU 작업이 끝난 뒤 다시 시도해 주세요.'
+            ? 'GPU 메모리가 부족합니다. 타일이나 동시 처리 수를 줄인 뒤 다시 시도해 주세요.'
             : run.stderr.trim().split(/\r?\n/).slice(-2).join(' ') ||
               '업스케일을 완료하지 못했습니다. 작업 로그를 확인해 주세요.'
         );
@@ -748,29 +919,33 @@ export class UpscaleEngine extends EventEmitter {
       }
       await this._deliverRequestedOutputs(job);
       job.status = 'completed';
-    } catch (err) {
-      job.status = 'failed';
-      job.error = err instanceof Error ? err.message : String(err);
-    } finally {
       job.finishedAt = nowIso();
-      try {
-        await this._persist(job);
-      } catch { /* ignore */ }
-      if (lock) await lock.release().catch(() => {});
-      this.activeLocalJobId = null;
+      await this._persist(job);
       this._settleWaiters(job);
       this.emit('jobFinished', { job: this.publicJob(job), rawJob: job });
-      this.emit('changed', { reason: job.status, jobId });
-      setImmediate(() => this._pump());
+      this.emit('changed', { reason: 'completed', jobId: job.id });
+    } catch (err) {
+      const failedJob = this.jobs.get(candidate.id) || candidate;
+      failedJob.status = 'failed';
+      failedJob.error = err instanceof Error ? err.message : String(err);
+      failedJob.finishedAt = nowIso();
+      try {
+        await this._persist(failedJob);
+      } catch { /* ignore */ }
+      this._settleWaiters(failedJob);
+      this.emit('jobFinished', { job: this.publicJob(failedJob), rawJob: failedJob });
+      this.emit('changed', { reason: 'failed', jobId: failedJob.id });
+    } finally {
+      if (lock) await lock.release().catch(() => {});
     }
   }
 
   async deleteJob(jobId) {
     if (!idValid(jobId)) throw hostError('invalid_params', '유효하지 않은 작업 ID입니다.');
-    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
     const job = this.jobs.get(jobId);
     if (!job) throw hostError('invalid_params', '작업을 찾을 수 없습니다.');
-    if (this.activeLocalJobId === job.id || !['completed', 'failed', 'interrupted'].includes(job.status)) {
+    if (this.activeJobIds.has(job.id) || !['completed', 'failed', 'interrupted'].includes(job.status)) {
       throw hostError('conflict', '대기 또는 처리 중인 작업은 완료된 뒤 삭제할 수 있습니다.');
     }
     await fs.rm(path.join(this.jobsRoot, `${job.id}.json`), { force: true });
@@ -781,10 +956,10 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async clearCompletedJobs() {
-    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false });
+    await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
     let removed = 0;
     for (const job of [...this.jobs.values()]) {
-      if (this.activeLocalJobId === job.id) continue;
+      if (this.activeJobIds.has(job.id)) continue;
       if (['completed', 'failed', 'interrupted'].includes(job.status)) {
         await fs.rm(path.join(this.jobsRoot, `${job.id}.json`), { force: true });
         this.jobs.delete(job.id);
@@ -840,7 +1015,7 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async getImageInfo({ jobId, kind, resultIndex = 0 }) {
-    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false });
+    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false, triggerPump: false });
     const asset = this._resolveImageAsset(jobId, kind, resultIndex);
     const stat = await fs.stat(asset.filePath);
     return {
@@ -852,7 +1027,7 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   async readImageChunk({ jobId, kind, resultIndex = 0, offset = 0, length = CHUNK_RAW_BYTES }) {
-    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false });
+    if (!this.jobs.has(jobId)) await this.syncFromDisk({ recoverOrphans: false, emitEvents: false, triggerPump: false });
     const asset = this._resolveImageAsset(jobId, kind, resultIndex);
     const start = Math.max(0, Number(offset) || 0);
     const len = Math.max(1, Math.min(CHUNK_RAW_BYTES, Number(length) || CHUNK_RAW_BYTES));
@@ -881,6 +1056,8 @@ export class UpscaleEngine extends EventEmitter {
   async shutdown() {
     this.accepting = false;
     this.stopWatching();
+    this.stopWorkerHeartbeat();
+    await this._removeWorkerHeartbeat();
     for (const [jobId, list] of this.waiters.entries()) {
       for (const w of list) w.reject(hostError('unavailable', '업스케일러 프로세스가 종료되었습니다.'));
       this.waiters.delete(jobId);

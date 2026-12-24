@@ -167,8 +167,9 @@ function renderRuntimeBanner() {
   const pillText = $('mcp-pill-text');
   pill.classList.remove('is-warn', 'is-error');
   if (mcpInfo?.ready) {
-    pillText.textContent = 'stdio MCP · 무포트';
-    $('footer-mcp-info').textContent = '온디맨드 stdio MCP · 파일 락 단일 GPU 큐';
+    const conc = mcpInfo.maxConcurrency || 2;
+    pillText.textContent = `stdio MCP · 병렬 ${conc}×`;
+    $('footer-mcp-info').textContent = `무포트 stdio MCP · 워커 병렬 GPU 큐 (최대 동시 ${conc}건)`;
   } else if (mcpInfo?.error) {
     pill.classList.add('is-error');
     pillText.textContent = 'MCP 포인터 오류';

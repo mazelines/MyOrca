@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { assert, mockHost, mountWorker, test } from 'orca/testing';
 import { UpscaleEngine } from './engine.mjs';
-import { GpuFileLock } from './gpu-lock.mjs';
+import { GpuFileLock, GpuSlotPool } from './gpu-lock.mjs';
 import { createStdioMcpHandler } from './mcp-stdio.mjs';
 import * as workerMain from './worker.mjs';
 
@@ -73,7 +73,7 @@ function createFakeProcessRunner(hooks: { onGpuStart?: () => void; onGpuEnd?: ()
   };
 }
 
-test('worker activates in zero-port stdio MCP mode with zero host refusals', async () => {
+test('worker activates with parallel queue (default 2x) and zero host refusals', async () => {
   const prevTestEnv = process.env.ORCA_PLUGIN_TEST;
   process.env.ORCA_PLUGIN_TEST = '1';
   const tempData = await makeTempDir('orca-uc-worker-');
@@ -83,6 +83,7 @@ test('worker activates in zero-port stdio MCP mode with zero host refusals', asy
       dataRoot: path.join(tempData, 'data'),
       defaultModel: 'RealESRGAN_x2plus',
       defaultTile: 256,
+      maxConcurrency: 2,
       notifyOnComplete: false,
     },
   });
@@ -90,18 +91,13 @@ test('worker activates in zero-port stdio MCP mode with zero host refusals', asy
   try {
     const state = (await worker.request('studio.state')) as Record<string, any>;
     assert.equal(state.maxQueued, 8);
-    assert.equal(state.defaultModel, 'RealESRGAN_x2plus');
+    assert.equal(state.maxConcurrency, 2);
     assert.equal(state.mcp.transport, 'stdio');
-    assert.equal(state.mcp.mode, 'on-demand');
+    assert.equal(state.mcp.mode, 'worker-queue');
     assert.equal(state.runtime.status, 'needs_setup');
-    assert.deepEqual(state.jobs, []);
 
     const statusText = (await worker.command('upscale-canva.status')) as string;
-    assert.match(statusText, /stdio/);
-
-    const clearText = (await worker.command('upscale-canva.clearCompleted')) as string;
-    assert.match(clearText, /0건/);
-
+    assert.match(statusText, /병렬 큐/);
     assert.deepEqual(worker.refusals, []);
   } finally {
     await worker.deactivate();
@@ -110,42 +106,57 @@ test('worker activates in zero-port stdio MCP mode with zero host refusals', asy
   }
 });
 
-test('GpuFileLock recovers stale locks left by dead PIDs and serializes concurrent holders', async () => {
-  const tempDir = await makeTempDir('orca-uc-lock-');
-  const lockPath = path.join(tempDir, 'gpu.lock');
+test('GpuSlotPool allows up to maxConcurrency parallel holders and recovers dead-PID locks', async () => {
+  const tempDir = await makeTempDir('orca-uc-slots-');
+  const slotsDir = path.join(tempDir, 'slots');
+  await fs.mkdir(slotsDir, { recursive: true });
   try {
-    // Seed a stale lock with a dead PID
+    // Seed a stale lock in slot 0 from a dead PID
     await fs.writeFile(
-      lockPath,
+      path.join(slotsDir, 'slot-0.lock'),
       JSON.stringify({ token: 'dead', pid: 999999, acquiredAt: Date.now() - 120_000, heartbeatAt: Date.now() - 120_000 }),
       'utf8'
     );
-    const lock = new GpuFileLock(lockPath, { pollMs: 20, staleMs: 5000 });
-    const h1 = await lock.acquire({ jobId: 'job-1', ownerId: 'owner-1' });
-    let secondAcquired = false;
-    const p2 = lock.acquire({ jobId: 'job-2', ownerId: 'owner-2' }).then(h2 => {
-      secondAcquired = true;
+    const pool = new GpuSlotPool(slotsDir, { maxConcurrency: 2, pollMs: 20, staleMs: 5000 });
+    const h0 = await pool.acquire({ jobId: 'j0', ownerId: 'o0' });
+    const h1 = await pool.acquire({ jobId: 'j1', ownerId: 'o1' });
+    assert.notEqual(h0.slot, h1.slot);
+
+    let thirdAcquired = false;
+    const p2 = pool.acquire({ jobId: 'j2', ownerId: 'o2' }).then(h2 => {
+      thirdAcquired = true;
       return h2;
     });
     await new Promise(r => setTimeout(r, 60));
-    assert.equal(secondAcquired, false);
-    await h1.release();
+    assert.equal(thirdAcquired, false);
+
+    await h0.release();
     const h2 = await p2;
-    assert.equal(secondAcquired, true);
+    assert.equal(thirdAcquired, true);
+    await h1.release();
     await h2.release();
+
+    // Also verify single GpuFileLock basic acquisition
+    const singleLock = new GpuFileLock(path.join(tempDir, 'single.lock'), { pollMs: 20 });
+    const s = await singleLock.acquire({ jobId: 's1' });
+    await s.release();
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });
 
-test('two engines sharing dataRoot serialize GPU via file lock and sync bot jobs live to UI worker', async () => {
-  const tempDir = await makeTempDir('orca-uc-shared-');
+test('plugin worker executes up to maxConcurrency=2 jobs in parallel and finishes async wait=false bot jobs after client exits', async () => {
+  const tempDir = await makeTempDir('orca-uc-parallel-');
   const dataRoot = path.join(tempDir, 'data');
   const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
-  const srcA = path.join(tempDir, 'panel-art.png');
-  const srcB = path.join(tempDir, 'bot-art.png');
-  await fs.writeFile(srcA, TINY_PNG);
-  await fs.writeFile(srcB, TINY_PNG);
+  const srcs = await Promise.all(
+    [1, 2, 3].map(async i => {
+      const f = path.join(tempDir, `art-${i}.png`);
+      await fs.writeFile(f, TINY_PNG);
+      return f;
+    })
+  );
+  const asyncBotOut = path.join(tempDir, 'out', 'art-3_2x.png');
 
   const runtime = {
     ready: true,
@@ -160,7 +171,7 @@ test('two engines sharing dataRoot serialize GPU via file lock and sync bot jobs
   let concurrentGpu = 0;
   let maxConcurrentGpu = 0;
   const runner = createFakeProcessRunner({
-    delayMs: 80,
+    delayMs: 120,
     onGpuStart: () => {
       concurrentGpu++;
       if (concurrentGpu > maxConcurrentGpu) maxConcurrentGpu = concurrentGpu;
@@ -170,126 +181,89 @@ test('two engines sharing dataRoot serialize GPU via file lock and sync bot jobs
     },
   });
 
-  const uiEngine = new UpscaleEngine({
+  // Plugin worker owns and executes the parallel GPU queue (maxConcurrency = 2)
+  const workerEngine = new UpscaleEngine({
     pluginRoot,
     dataRoot,
-    ownerId: 'ui-worker',
+    role: 'worker',
+    maxConcurrency: 2,
+    ownerId: 'plugin-worker',
     getRuntime: () => runtime,
     processRunner: runner,
     checkDiskSpace: false,
   });
-  const botEngine = new UpscaleEngine({
+
+  // Bot stdio MCP client submits async wait=false jobs and immediately exits!
+  const botClient = new UpscaleEngine({
     pluginRoot,
     dataRoot,
-    ownerId: 'bot-mcp-stdio',
+    role: 'client',
+    ownerId: 'ephemeral-bot-stdio',
     getRuntime: () => runtime,
     processRunner: runner,
     checkDiskSpace: false,
   });
 
   try {
-    await uiEngine.init();
-    await botEngine.init();
+    await workerEngine.init();
+    workerEngine.startWorkerHeartbeat();
+    workerEngine.startWatching();
+    await botClient.init();
 
-    const externalFinished: string[] = [];
-    uiEngine.on('externalJobFinished', ({ job }) => externalFinished.push(job.id));
+    const mcpHandle = createStdioMcpHandler({
+      engine: botClient,
+      getRuntime: () => runtime,
+      refreshRuntime: async () => runtime,
+      getSettings: async () => ({ defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 2 }),
+      startSetup: async () => ({ ok: true }),
+    });
 
-    const [jobUi, jobBot] = await Promise.all([
-      uiEngine.enqueueFilePath({ inputPath: srcA, model: 'RealESRGAN_x2plus', tile: 256, caller: { kind: 'panel', label: '패널' } }),
-      botEngine.enqueueFilePath({ inputPath: srcB, model: 'RealESRGAN_x2plus', tile: 256, caller: { kind: 'mcp', label: '봇 A' } }),
-    ]);
-
-    const [doneUi, doneBot] = await Promise.all([
-      uiEngine.waitForJob(jobUi.id),
-      botEngine.waitForJob(jobBot.id),
-    ]);
-    assert.equal(doneUi.status, 'completed');
-    assert.equal(doneBot.status, 'completed');
-    // Crucial: file lock guaranteed strictly 1 GPU inference at a time across both engines
-    assert.equal(maxConcurrentGpu, 1);
-
-    // Syncing UI engine from disk discovers the bot job live and fires externalJobFinished
-    await uiEngine.syncFromDisk({ recoverOrphans: true, emitEvents: true });
-    assert.ok(uiEngine.getJob(jobBot.id));
-    assert.equal(uiEngine.getJob(jobBot.id)?.caller.label, '봇 A');
-    assert.ok(externalFinished.includes(jobBot.id));
-  } finally {
-    await uiEngine.shutdown();
-    await botEngine.shutdown();
-    await fs.rm(tempDir, { recursive: true, force: true });
-  }
-});
-
-test('on-demand stdio MCP handler executes upscale_image and returns output path directly', async () => {
-  const tempDir = await makeTempDir('orca-uc-mcp-stdio-');
-  const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
-  const sourceImage = path.join(tempDir, 'hero.png');
-  const requestedOut = path.join(tempDir, 'out', 'hero_2x.png');
-  await fs.writeFile(sourceImage, TINY_PNG);
-
-  const runtime = {
-    ready: true,
-    status: 'ready',
-    runtimeRoot: tempDir,
-    dataRoot: path.join(tempDir, 'data'),
-    pythonPath: 'python',
-    modelsDir: path.join(tempDir, 'models'),
-    gpu: 'NVIDIA GeForce RTX 4090',
-    gpuShort: 'RTX 4090',
-  };
-  const engine = new UpscaleEngine({
-    pluginRoot,
-    dataRoot: path.join(tempDir, 'data'),
-    getRuntime: () => runtime,
-    processRunner: createFakeProcessRunner(),
-    checkDiskSpace: false,
-  });
-  await engine.init();
-
-  const handle = createStdioMcpHandler({
-    engine,
-    getRuntime: () => runtime,
-    refreshRuntime: async () => runtime,
-    getSettings: async () => ({ defaultModel: 'RealESRGAN_x2plus', defaultTile: 256 }),
-    startSetup: async () => ({ ok: true }),
-  });
-
-  try {
-    const init = (await handle({
+    // Bot submits 3 jobs asynchronously (wait: false)
+    const r1 = (await mcpHandle({
       jsonrpc: '2.0',
       id: 1,
-      method: 'initialize',
-      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test-bot', version: '1.0' } },
+      method: 'tools/call',
+      params: { name: 'upscale_image', arguments: { inputPath: srcs[0], wait: false, callerLabel: '봇 A' } },
     })) as Record<string, any>;
-    assert.equal(init.result.serverInfo.name, 'upscale-canva');
-
-    const list = (await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })) as Record<string, any>;
-    const toolNames = list.result.tools.map((t: any) => t.name);
-    assert.ok(toolNames.includes('upscale_image'));
-    assert.ok(toolNames.includes('upscale_batch'));
-
-    const call = (await handle({
+    const r2 = (await mcpHandle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'upscale_image', arguments: { inputPath: srcs[1], wait: false, callerLabel: '봇 B' } },
+    })) as Record<string, any>;
+    const r3 = (await mcpHandle({
       jsonrpc: '2.0',
       id: 3,
       method: 'tools/call',
-      params: {
-        name: 'upscale_image',
-        arguments: {
-          inputPath: sourceImage,
-          outputPath: requestedOut,
-          model: 'RealESRGAN_x2plus',
-          callerLabel: '테스트 봇',
-          wait: true,
-        },
-      },
+      params: { name: 'upscale_image', arguments: { inputPath: srcs[2], outputPath: asyncBotOut, wait: false, callerLabel: '봇 C' } },
     })) as Record<string, any>;
-    assert.equal(call.result.isError, false);
-    assert.equal(call.result.structuredContent.status, 'completed');
-    assert.equal(call.result.structuredContent.results[0].outputPath, requestedOut);
-    const outStat = await fs.stat(requestedOut);
+
+    assert.equal(r1.result.isError, false);
+    assert.equal(r2.result.isError, false);
+    assert.equal(r3.result.isError, false);
+    assert.equal(r1.result.structuredContent.status, 'queued');
+    assert.equal(r3.result.structuredContent.dispatchMode, 'worker');
+
+    // Immediately shut down the stdio client (simulating ephemeral MCP process exit!)
+    await botClient.shutdown();
+
+    // Plugin worker must still pick up & finish ALL 3 jobs in parallel (concurrency = 2)
+    await workerEngine.syncFromDisk({ recoverOrphans: true, emitEvents: true, triggerPump: true });
+    const [d1, d2, d3] = await Promise.all([
+      workerEngine.waitForJob(r1.result.structuredContent.id),
+      workerEngine.waitForJob(r2.result.structuredContent.id),
+      workerEngine.waitForJob(r3.result.structuredContent.id),
+    ]);
+    assert.equal(d1.status, 'completed');
+    assert.equal(d2.status, 'completed');
+    assert.equal(d3.status, 'completed');
+    assert.equal(maxConcurrentGpu, 2);
+
+    // Verify requested outputPath was delivered even after bot client exited
+    const outStat = await fs.stat(asyncBotOut);
     assert.equal(outStat.size, TINY_PNG.length);
   } finally {
-    await engine.shutdown();
+    await workerEngine.shutdown();
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });

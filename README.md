@@ -6,7 +6,7 @@ Orca IDE용 커스텀 플러그인 모노레포입니다. Orca 공식 Plugin SDK
 
 | 디렉터리 | 플러그인 ID | 설명 |
 |---|---|---|
-| [`OrcaUpscaleCanva`](./OrcaUpscaleCanva) | `upscale-canva` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 업스케일러 (무포트 온디맨드 stdio MCP + 파일 락 단일 GPU 큐 + 사이드바 UI) |
+| [`OrcaUpscaleCanva`](./OrcaUpscaleCanva) | `upscale-canva` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 업스케일러 (무포트 stdio MCP + 플러그인 워커 병렬 GPU 큐 + 비동기 위임 + 사이드바 UI) |
 
 ---
 

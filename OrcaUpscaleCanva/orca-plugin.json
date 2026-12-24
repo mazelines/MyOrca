@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "upscale-canva",
   "name": "UpscaleCanva",
-  "version": "0.2.0",
-  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 서버/포트 없이 Orca 패널 UI와 온디맨드 stdio MCP·파일 락 단일 GPU 큐로 동작합니다.",
+  "version": "0.3.0",
+  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 포트 없이 플러그인 워커 병렬 GPU 큐와 온디맨드 stdio MCP·비동기 작업 위임을 지원합니다.",
   "author": {
     "name": "MazeLine",
     "url": "https://www.mazeline.tech/"
@@ -124,6 +124,25 @@
           128,
           256,
           512
+        ]
+      },
+      {
+        "key": "maxConcurrency",
+        "title": "동시 GPU 병렬 처리 수",
+        "description": "플러그인 워커 큐에서 동시에 실행할 최대 CUDA 업스케일 작업 수입니다. RTX 4090 등 고용량 VRAM 환경에서는 2~4 병렬 처리를 권장합니다.",
+        "type": "integer",
+        "default": 2,
+        "enum": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "enumLabels": [
+          "1 (직렬 처리)",
+          "2 (병렬 처리 · 기본)",
+          "3 (병렬 처리)",
+          "4 (최대 병렬)"
         ]
       },
       {

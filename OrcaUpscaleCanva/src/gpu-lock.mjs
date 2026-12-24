@@ -5,7 +5,7 @@ import { isProcessAlive } from './constants.mjs';
 
 const DEFAULT_STALE_MS = 60_000;
 const DEFAULT_HEARTBEAT_MS = 5_000;
-const DEFAULT_POLL_MS = 120;
+const DEFAULT_POLL_MS = 100;
 
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -26,9 +26,8 @@ function sleep(ms, signal) {
 }
 
 /**
- * Cross-process exclusive GPU file lock using atomic O_CREAT|O_EXCL ('wx').
- * Prevents VRAM collisions between Orca UI worker and on-demand stdio MCP processes,
- * while automatically recovering stale locks left behind by crashed processes.
+ * Cross-process exclusive file lock using atomic O_CREAT|O_EXCL ('wx'),
+ * with heartbeat updates and automatic stale-lock recovery for dead PIDs.
  */
 export class GpuFileLock {
   constructor(lockFilePath, options = {}) {
@@ -74,39 +73,48 @@ export class GpuFileLock {
     }
   }
 
-  async acquire({ jobId, ownerId, signal } = {}) {
+  async tryAcquire({ jobId, ownerId } = {}) {
     await fs.mkdir(path.dirname(this.lockFilePath), { recursive: true });
     const token = randomUUID();
-    const buildPayload = () =>
-      JSON.stringify({
-        token,
-        pid: process.pid,
-        ownerId: ownerId || `pid-${process.pid}`,
-        jobId: jobId || null,
-        acquiredAt: Date.now(),
-        heartbeatAt: Date.now(),
-      });
+    const payload = JSON.stringify({
+      token,
+      pid: process.pid,
+      ownerId: ownerId || `pid-${process.pid}`,
+      jobId: jobId || null,
+      acquiredAt: Date.now(),
+      heartbeatAt: Date.now(),
+    });
 
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const handle = await fs.open(this.lockFilePath, 'wx');
+        try {
+          await handle.writeFile(payload, 'utf8');
+        } finally {
+          await handle.close();
+        }
+        return this._makeHandle(token);
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        const reclaimed = await this._tryReclaimStale();
+        if (!reclaimed) return null;
+      }
+    }
+    return null;
+  }
+
+  async acquire({ jobId, ownerId, signal } = {}) {
     while (true) {
       if (signal?.aborted) {
         throw Object.assign(new Error('GPU 잠금 대기가 취소되었습니다.'), { code: 'cancelled' });
       }
-      try {
-        const handle = await fs.open(this.lockFilePath, 'wx');
-        try {
-          await handle.writeFile(buildPayload(), 'utf8');
-        } finally {
-          await handle.close();
-        }
-        break;
-      } catch (err) {
-        if (err?.code !== 'EEXIST') throw err;
-        const reclaimed = await this._tryReclaimStale();
-        if (reclaimed) continue;
-        await sleep(this.pollMs, signal);
-      }
+      const handle = await this.tryAcquire({ jobId, ownerId });
+      if (handle) return handle;
+      await sleep(this.pollMs, signal);
     }
+  }
 
+  _makeHandle(token) {
     let released = false;
     const timer = setInterval(async () => {
       if (released) return;
@@ -114,11 +122,7 @@ export class GpuFileLock {
         const current = await this._readLockInfo();
         if (current?.token !== token) return;
         const temp = `${this.lockFilePath}.${token}.tmp`;
-        await fs.writeFile(
-          temp,
-          JSON.stringify({ ...current, heartbeatAt: Date.now() }),
-          'utf8'
-        );
+        await fs.writeFile(temp, JSON.stringify({ ...current, heartbeatAt: Date.now() }), 'utf8');
         await fs.rename(temp, this.lockFilePath);
       } catch {
         // Ignore transient heartbeat errors
@@ -138,9 +142,46 @@ export class GpuFileLock {
             await fs.rm(this.lockFilePath, { force: true });
           }
         } catch {
-          // Ignore already removed
+          // Ignore if already removed
         }
       },
     };
+  }
+}
+
+/**
+ * Cross-process parallel GPU slot pool (N concurrent lock slots: slot-0.lock .. slot-(N-1).lock).
+ * Bounds total concurrent CUDA jobs to maxConcurrency across processes without blocking parallelism.
+ */
+export class GpuSlotPool {
+  constructor(slotsDir, options = {}) {
+    this.slotsDir = slotsDir;
+    this.maxConcurrency = Math.max(1, Math.min(4, Number(options.maxConcurrency) || 2));
+    this.staleMs = options.staleMs ?? DEFAULT_STALE_MS;
+    this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    this.pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  }
+
+  setMaxConcurrency(n) {
+    this.maxConcurrency = Math.max(1, Math.min(4, Number(n) || 2));
+  }
+
+  async acquire({ jobId, ownerId, signal } = {}) {
+    await fs.mkdir(this.slotsDir, { recursive: true });
+    while (true) {
+      if (signal?.aborted) {
+        throw Object.assign(new Error('GPU 슬롯 대기가 취소되었습니다.'), { code: 'cancelled' });
+      }
+      for (let slot = 0; slot < this.maxConcurrency; slot++) {
+        const lock = new GpuFileLock(path.join(this.slotsDir, `slot-${slot}.lock`), {
+          staleMs: this.staleMs,
+          heartbeatMs: this.heartbeatMs,
+          pollMs: this.pollMs,
+        });
+        const handle = await lock.tryAcquire({ jobId, ownerId });
+        if (handle) return { ...handle, slot };
+      }
+      await sleep(this.pollMs, signal);
+    }
   }
 }
