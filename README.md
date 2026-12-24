@@ -1,49 +1,85 @@
 # Orca Custom Plugins (MazeLine)
 
-Orca IDE용 커스텀 플러그인 모노레포입니다. Orca 공식 Plugin SDK (Manifest v2 / Catalog v2) 구조로 관리되며, 다른 PC에서도 Orca 플러그인 방식으로 손쉽게 추가·설치할 수 있습니다.
+**Orca IDE**용 커스텀 플러그인 모노레포입니다. Orca 공식 Plugin SDK (Manifest v2 / Catalog v2) 구조로 관리되며, 사내 Gitea 카탈로그를 통해 다른 PC에서도 몇 줄의 명령으로 설치·업데이트할 수 있습니다.
+
+- **저장소 / 카탈로그 URL**: `https://121.173.111.25/jplee/Orca-Custom-Plugin.git`
+
+---
 
 ## 포함된 플러그인
 
-| 디렉터리 | 플러그인 ID | 설명 |
-|---|---|---|
-| [`OrcaUpscaleCanva`](./OrcaUpscaleCanva) | `upscale-canva` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 업스케일러 (무포트 stdio MCP + 플러그인 워커 병렬 GPU 큐 + 비동기 위임 + 사이드바 UI) |
+| 디렉터리 | 플러그인 키 | 버전 | 설명 |
+|---|---|---|---|
+| [`OrcaUpscaleCanva`](./OrcaUpscaleCanva) | `jplee.upscale-canva` | `0.3.0` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 업스케일러 (사이드바 UI + 무포트 stdio MCP + 플러그인 워커 병렬 GPU 큐) |
+
+> 각 플러그인의 상세 사용법과 봇/세션 연동 가이드는 개별 폴더의 `README.md`를 참고하세요.
+> - [UpscaleCanva 상세 설치·사용 가이드 →](./OrcaUpscaleCanva/README.md)
 
 ---
 
-## 다른 PC의 Orca에 플러그인 추가하는 방법
+## 다른 PC의 Orca IDE에 플러그인 설치하기
 
-### 방법 1. Orca 플러그인 카탈로그로 추가 (여러 플러그인 관리에 권장)
+### 1. 사전 준비 (최초 1회)
+- Orca IDE `>= 1.4.291` 설치 및 **Settings → Plugins**에서 플러그인 기능 활성화
+- 설치할 PC의 Git에 Gitea 인증이 등록되어 있어야 합니다. (`git ls-remote https://121.173.111.25/jplee/Orca-Custom-Plugin.git`가 비밀번호 프롬프트 없이 통과하면 준비 완료)
 
-1. 이 저장소에 플러그인을 커밋·푸시한 뒤, 아래 명령으로 `orca-catalog.json`의 릴리스 항목을 생성해 반영합니다.
-   ```powershell
-   orca plugin release-entry .\OrcaUpscaleCanva --json
-   ```
-2. 다른 PC의 Orca에서 카탈로그를 등록하고 원하는 플러그인을 설치합니다.
-   ```powershell
-   orca plugin catalog add https://121.173.111.25/jplee/Orca-Custom-Plugin.git --json
-   orca plugin install jplee.upscale-canva --json
-   ```
-   *(첫 등록·설치 시 Orca가 권한 확인용 `--approve <fingerprint>`를 출력하면 확인 후 승인합니다.)*
+### 2. 카탈로그 등록 및 플러그인 설치 (권장)
 
-### 방법 2. 로컬 폴더에서 바로 설치 또는 개발 모드로 로드
-
-저장소를 클론한 PC에서 바로 설치하거나 개발 폴더로 연결할 수 있습니다.
+PowerShell 또는 터미널에서 아래 순서대로 실행합니다.
 
 ```powershell
-# 설치 (Orca 관리 폴더로 복사)
-orca plugin install .\OrcaUpscaleCanva --json
+# 1) MazeLine 커스텀 플러그인 카탈로그 등록 (최초 1회)
+orca plugin catalog add https://121.173.111.25/jplee/Orca-Custom-Plugin.git --json
+# → 출력된 --approve <cat1-...> 지문을 확인하고 같은 명령에 붙여 재실행
 
-# 또는 개발 모드로 직접 연결 (수정 시 자동 리로드)
-orca plugin dev load .\OrcaUpscaleCanva --json
+# 2) UpscaleCanva 플러그인 설치
+orca plugin install jplee.upscale-canva --json
+# → 출력된 권한 목록과 --approve <ap1-...> 지문을 확인하고 재실행
 ```
 
-Orca 데스크톱 UI에서는 **Settings → Plugins → Development folders**에서 `OrcaUpscaleCanva` 폴더 경로를 추가해도 됩니다.
+설치가 끝나면 Orca 우측 사이드바에 **UpscaleCanva** 패널이, 하단 상태바에 **⚡ UpscaleCanva** 항목이, 그리고 **Settings → MCP servers → From plugins**에 **`upscale-canva`** MCP 서버가 자동으로 등록됩니다.
+
+### 3. 플러그인 업데이트 & 삭제
+
+```powershell
+# 새 버전으로 업데이트
+orca plugin update jplee.upscale-canva --json
+
+# 또는 모든 설치 플러그인 일괄 업데이트
+orca plugin update --all --json
+
+# 제거
+orca plugin uninstall jplee.upscale-canva --json
+```
+
+### 4. 로컬 폴더 개발 모드로 바로 로드 (개발·디버깅용)
+
+저장소를 클론한 PC에서 코드를 수정하며 바로 테스트할 때 사용합니다.
+
+```powershell
+orca plugin dev load .\OrcaUpscaleCanva --json
+```
+또는 Orca 데스크톱 UI에서 **Settings → Plugins → Development folders**에 `OrcaUpscaleCanva` 폴더 경로를 추가합니다.
 
 ---
 
-## 새 플러그인 추가 워크플로
+## 새 플러그인 추가 및 배포 워크플로
 
-1. 루트 아래 새 폴더(예: `OrcaMyPlugin`)를 만들고 `orca-plugin.json` (Manifest v2)을 작성합니다.
-2. `orca plugin validate .\OrcaMyPlugin --json` 및 `orca plugin test .\OrcaMyPlugin --json`으로 검증합니다.
-3. 커밋 후 `orca plugin release-entry .\OrcaMyPlugin --json` 출력 내용을 루트의 `orca-catalog.json`에 추가합니다.
-4. `orca plugin validate .\orca-catalog.json --json`으로 카탈로그 전체를 검증합니다.
+이 저장소에 새 플러그인을 추가하거나 기존 플러그인을 업데이트할 때는 아래 절차를 따릅니다.
+
+1. 루트 아래 새 폴더(예: `OrcaMyPlugin`)에 `orca-plugin.json` (Manifest v2)을 작성합니다. (`id`는 `orca-`로 시작할 수 없습니다.)
+2. 검증 및 테스트를 실행합니다.
+   ```powershell
+   orca plugin validate .\OrcaMyPlugin --json
+   orca plugin test .\OrcaMyPlugin --json
+   orca plugin check .\OrcaMyPlugin --json
+   ```
+3. 플러그인 변경을 먼저 커밋한 뒤, 카탈로그 릴리스 엔트리를 생성합니다.
+   ```powershell
+   orca plugin release-entry .\OrcaMyPlugin --json
+   ```
+4. 출력된 `entry`를 루트의 [`orca-catalog.json`](./orca-catalog.json) `releases` 배열 맨 앞에 추가하고 검증합니다.
+   ```powershell
+   orca plugin validate .\orca-catalog.json --json
+   ```
+5. `orca-catalog.json`을 커밋하고 `main`에 푸시하면, 다른 PC에서 `orca plugin update`로 바로 받을 수 있습니다.
