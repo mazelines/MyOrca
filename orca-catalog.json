@@ -14,6 +14,61 @@
       },
       "releases": [
         {
+          "version": "0.3.0",
+          "commit": "91b81f34cb36f17e679c5c2cb27b39523382b3c2",
+          "contentHash": "6f8cf8ffe83acc0aa32302168bc4600134aafb62edd958524fb5eeb549a4ffe3",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "UpscaleCanva",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "UpscaleCanva"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 런타임 및 MCP 상태 보기"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 로컬 CUDA 런타임 설치/복구"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 이미지 업스케일 실행"
+            },
+            {
+              "kind": "commands",
+              "name": "UpscaleCanva: 완료된 작업 내역 비우기"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "UpscaleCanva"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "upscale-canva",
+              "detail": "node -e const fs=require('fs'),p=require('path'),o=require('os'),u=require('url'),l=p.resolve('src/mcp-stdio.mjs'),b=process.platform==='win32'?p.join(process.…"
+            }
+          ],
+          "capabilities": [
+            "settings:own",
+            "storage:own",
+            "notifications:show",
+            "workspace:read",
+            "terminal:send"
+          ],
+          "images": {
+            "icon": {
+              "path": "OrcaUpscaleCanva/assets/icon.png",
+              "alt": "UpscaleCanva",
+              "sha256": "b86af834bf9252f9342603873e065babb38c03d2426dc48cdca1779992f91937",
+              "width": 256,
+              "height": 256
+            }
+          }
+        },
+        {
           "version": "0.2.0",
           "commit": "352af96002b9d8d721b69bd86901753840ea2c4f",
           "contentHash": "ae0559d0774bee4daaf229e3ecccba3199dea47d4aad4e8de7f73441903d924c",
