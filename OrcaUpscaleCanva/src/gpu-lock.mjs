@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { isProcessAlive } from './constants.mjs';
+import { clampConcurrency, isProcessAlive } from './constants.mjs';
 
 const DEFAULT_STALE_MS = 60_000;
 const DEFAULT_HEARTBEAT_MS = 5_000;
@@ -156,14 +156,14 @@ export class GpuFileLock {
 export class GpuSlotPool {
   constructor(slotsDir, options = {}) {
     this.slotsDir = slotsDir;
-    this.maxConcurrency = Math.max(1, Math.min(4, Number(options.maxConcurrency) || 2));
+    this.maxConcurrency = clampConcurrency(options.maxConcurrency);
     this.staleMs = options.staleMs ?? DEFAULT_STALE_MS;
     this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   }
 
   setMaxConcurrency(n) {
-    this.maxConcurrency = Math.max(1, Math.min(4, Number(n) || 2));
+    this.maxConcurrency = clampConcurrency(n);
   }
 
   async acquire({ jobId, ownerId, signal } = {}) {

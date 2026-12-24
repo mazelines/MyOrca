@@ -10,6 +10,7 @@ import {
   MODEL_NAMES,
   TILES,
   VALID_MODELS,
+  clampConcurrency,
   hostError,
   idValid,
   isProcessAlive,
@@ -41,6 +42,17 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+export function buildQueueMessage(stage, { originalName, jobId, queuePosition, busy, maxConcurrency, gpuSlot }) {
+  if (stage === 'queued') {
+    return `[UpscaleCanva 큐 대기] ${originalName} (jobId: ${jobId}) — 현재 병렬 처리 한도(${busy}/${maxConcurrency})에 도달하여 대기열 ${queuePosition}번째로 대기 중입니다.`;
+  }
+  if (stage === 'started') {
+    const slotText = Number.isInteger(gpuSlot) ? `슬롯 #${gpuSlot + 1}, ` : '';
+    return `[UpscaleCanva 처리 시작] ${originalName} (jobId: ${jobId}) — 대기열에서 GPU 처리 단계로 전환되었습니다. (${slotText}동시 처리 ${busy}/${maxConcurrency})`;
+  }
+  return '';
+}
+
 export class UpscaleEngine extends EventEmitter {
   constructor(options) {
     super();
@@ -49,9 +61,8 @@ export class UpscaleEngine extends EventEmitter {
     this.dataRoot = options.dataRoot;
     this.processRunner = options.processRunner || runProcess;
     this.checkDiskSpace = options.checkDiskSpace ?? true;
-    // role: 'worker' owns & executes the shared parallel FIFO queue; 'client' (stdio MCP) submits jobs to the worker
     this.role = options.role || 'worker';
-    this.maxConcurrency = Math.max(1, Math.min(4, Number(options.maxConcurrency) || 2));
+    this.maxConcurrency = clampConcurrency(options.maxConcurrency);
     this.ownerId = options.ownerId || `${this.role}-${process.pid}-${randomUUID().slice(0, 8)}`;
 
     this._setDirs(this.dataRoot);
@@ -85,9 +96,10 @@ export class UpscaleEngine extends EventEmitter {
   }
 
   setMaxConcurrency(n) {
-    this.maxConcurrency = Math.max(1, Math.min(4, Number(n) || 2));
+    this.maxConcurrency = clampConcurrency(n);
     this.slotPool.setMaxConcurrency(this.maxConcurrency);
     if (this.role === 'worker' && this.accepting) {
+      void this._writeWorkerHeartbeat();
       setImmediate(() => this._pump());
     }
   }
@@ -131,22 +143,34 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
-  async isQueueWorkerAlive() {
-    if (this.role === 'worker' && this.accepting) return true;
+  async getWorkerInfo() {
+    if (this.role === 'worker' && this.accepting) {
+      return { alive: true, pid: process.pid, maxConcurrency: this.maxConcurrency };
+    }
     try {
       const raw = await fs.readFile(this.workerAliveFile, 'utf8');
       const info = JSON.parse(raw);
-      if (!info?.pid || !isProcessAlive(info.pid)) return false;
-      return Date.now() - Number(info.updatedAt || 0) <= WORKER_STALE_MS;
+      if (!info?.pid || !isProcessAlive(info.pid)) return { alive: false, maxConcurrency: this.maxConcurrency };
+      const fresh = Date.now() - Number(info.updatedAt || 0) <= WORKER_STALE_MS;
+      return {
+        alive: fresh,
+        pid: info.pid,
+        maxConcurrency: clampConcurrency(info.maxConcurrency ?? this.maxConcurrency),
+      };
     } catch {
-      return false;
+      return { alive: false, maxConcurrency: this.maxConcurrency };
     }
   }
 
-  startWorkerHeartbeat() {
+  async isQueueWorkerAlive() {
+    const info = await this.getWorkerInfo();
+    return info.alive;
+  }
+
+  async startWorkerHeartbeat() {
     if (this.role !== 'worker') return;
     this.stopWorkerHeartbeat();
-    void this._writeWorkerHeartbeat();
+    await this._writeWorkerHeartbeat();
     this._heartbeatTimer = setInterval(() => {
       void this._writeWorkerHeartbeat();
     }, WORKER_HEARTBEAT_MS);
@@ -214,6 +238,7 @@ export class UpscaleEngine extends EventEmitter {
     const seenIds = new Set();
     let changed = false;
     const newlyFinished = [];
+    const newlyQueuedOverflow = [];
 
     for (const name of entries) {
       if (!name.endsWith('.json')) continue;
@@ -227,15 +252,12 @@ export class UpscaleEngine extends EventEmitter {
       if (!idValid(job.id)) continue;
       seenIds.add(job.id);
 
-      // Never overwrite a job currently executing in this process with an older disk snapshot
       if (this.activeJobIds.has(job.id)) {
         continue;
       }
 
       const prev = this.jobs.get(job.id);
 
-      // Recover jobs whose executor process died while running, or local-fallback jobs whose submitter died.
-      // Worker-dispatched queued jobs stay alive after the submitting stdio MCP process exits!
       if (recoverOrphans) {
         if (job.status === 'running' || job.status === 'uploading') {
           const execPid = job.executorPid || job.ownerPid;
@@ -262,6 +284,10 @@ export class UpscaleEngine extends EventEmitter {
       if (prevSig !== nextSig) {
         this.jobs.set(job.id, job);
         changed = true;
+        if (emitEvents && !prev && job.status === 'queued' && job.queuedDueToLimit && !job.notifiedStages?.queued) {
+          const queuedEv = (job.queueEvents || []).find(e => e.stage === 'queued');
+          if (queuedEv) newlyQueuedOverflow.push({ job, event: queuedEv });
+        }
         if (['completed', 'failed', 'interrupted'].includes(job.status)) {
           this._settleWaiters(job);
           const wasTerminal = prev && ['completed', 'failed', 'interrupted'].includes(prev.status);
@@ -281,6 +307,9 @@ export class UpscaleEngine extends EventEmitter {
     }
 
     if (emitEvents) {
+      for (const { job, event } of newlyQueuedOverflow) {
+        this.emit('queueEvent', { stage: 'queued', event, job: this.publicJob(job), rawJob: job });
+      }
       for (const job of newlyFinished) {
         this.emit('externalJobFinished', { job: this.publicJob(job), rawJob: job });
       }
@@ -312,7 +341,7 @@ export class UpscaleEngine extends EventEmitter {
         watcher.on('error', () => {});
         this._watchers.push(watcher);
       } catch {
-        // Safety-net polling timer covers OS watch failures
+        // Fallback polling covers OS watch failures
       }
     }
 
@@ -367,6 +396,16 @@ export class UpscaleEngine extends EventEmitter {
     return true;
   }
 
+  async markQueueStageNotified(jobId, stage) {
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    if (!job.notifiedStages) job.notifiedStages = { queued: false, started: false };
+    if (job.notifiedStages[stage]) return false;
+    job.notifiedStages[stage] = true;
+    await this._persist(job, false);
+    return true;
+  }
+
   async _assertQueueCapacity() {
     if (!this.accepting) {
       throw hostError('unavailable', '업스케일러가 종료 중입니다.');
@@ -377,7 +416,7 @@ export class UpscaleEngine extends EventEmitter {
       if (job.status === 'queued' || job.status === 'running') inFlight++;
     }
     if (inFlight >= MAX_JOBS) {
-      throw hostError('rate_limited', '대기열이 가득 찼습니다. 작업 완료 후 등록해 주세요.');
+      throw hostError('rate_limited', `대기열이 가득 찼습니다(최대 ${MAX_JOBS}건). 작업 완료 후 등록해 주세요.`);
     }
   }
 
@@ -418,8 +457,20 @@ export class UpscaleEngine extends EventEmitter {
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
 
+  _countInFlight() {
+    let running = 0;
+    let queued = 0;
+    for (const j of this.jobs.values()) {
+      if (j.status === 'running') running++;
+      else if (j.status === 'queued') queued++;
+    }
+    return { running, queued };
+  }
+
   publicJob(job) {
     const queuedIds = job.status === 'queued' ? this._globalQueuedJobs().map(j => j.id) : null;
+    const queueEvents = Array.isArray(job.queueEvents) ? job.queueEvents : [];
+    const latestQueueEvent = queueEvents.length ? queueEvents[queueEvents.length - 1] : null;
     return {
       id: job.id,
       originalName: job.originalName,
@@ -428,6 +479,9 @@ export class UpscaleEngine extends EventEmitter {
       tile: job.tile,
       status: job.status,
       dispatchMode: job.dispatchMode || 'worker',
+      queuedDueToLimit: Boolean(job.queuedDueToLimit),
+      queueEvents,
+      queueNotice: latestQueueEvent?.message || null,
       createdAt: job.createdAt,
       startedAt: job.startedAt || null,
       finishedAt: job.finishedAt || null,
@@ -576,6 +630,31 @@ export class UpscaleEngine extends EventEmitter {
     return { ok: true };
   }
 
+  _buildInitialQueueMeta(jobId, originalName, effectiveConcurrency) {
+    const { running, queued } = this._countInFlight();
+    const queuedDueToLimit = running + queued >= effectiveConcurrency;
+    if (!queuedDueToLimit) {
+      return { queuedDueToLimit: false, queueEvents: [] };
+    }
+    const queuePosition = queued + 1;
+    const busyCount = Math.min(effectiveConcurrency, running + queued);
+    const event = {
+      stage: 'queued',
+      at: nowIso(),
+      queuePosition,
+      busy: busyCount,
+      maxConcurrency: effectiveConcurrency,
+      message: buildQueueMessage('queued', {
+        originalName,
+        jobId,
+        queuePosition,
+        busy: busyCount,
+        maxConcurrency: effectiveConcurrency,
+      }),
+    };
+    return { queuedDueToLimit: true, queueEvents: [event] };
+  }
+
   async commitUpload({ uploadId }) {
     const session = this.uploads.get(uploadId);
     if (!session) throw hostError('invalid_params', '유효하지 않은 업로드 세션입니다.');
@@ -594,6 +673,7 @@ export class UpscaleEngine extends EventEmitter {
       this.uploads.delete(uploadId);
       await fs.rm(session.tempDir, { recursive: true, force: true }).catch(() => {});
       const image = await this._validateImageFile(source, preview, runtime);
+      const { queuedDueToLimit, queueEvents } = this._buildInitialQueueMeta(id, session.originalName, this.maxConcurrency);
       const job = {
         id,
         ownerId: this.ownerId,
@@ -601,6 +681,9 @@ export class UpscaleEngine extends EventEmitter {
         executorId: null,
         executorPid: null,
         dispatchMode: 'worker',
+        queuedDueToLimit,
+        queueEvents,
+        notifiedStages: { queued: false, started: false },
         source,
         externalInputPath: null,
         requestedOutputPath: null,
@@ -618,6 +701,9 @@ export class UpscaleEngine extends EventEmitter {
       };
       await this._persist(job);
       this.jobs.set(id, job);
+      if (queuedDueToLimit && queueEvents[0]) {
+        this.emit('queueEvent', { stage: 'queued', event: queueEvents[0], job: this.publicJob(job), rawJob: job });
+      }
       this.emit('changed', { reason: 'enqueued', jobId: id });
       if (this.role === 'worker') setImmediate(() => this._pump());
       return this.publicJob(job);
@@ -645,7 +731,8 @@ export class UpscaleEngine extends EventEmitter {
     await this._assertDiskSpace();
     const { model: validModel, tile: validTile } = this._validateParams(model, tile);
 
-    const workerAlive = this.role === 'worker' || (preferWorkerQueue && (await this.isQueueWorkerAlive()));
+    const workerInfo = await this.getWorkerInfo();
+    const workerAlive = this.role === 'worker' || (preferWorkerQueue && workerInfo.alive);
     if (requireWorker && !workerAlive) {
       throw hostError(
         'unavailable',
@@ -653,6 +740,7 @@ export class UpscaleEngine extends EventEmitter {
       );
     }
     const dispatchMode = workerAlive ? 'worker' : 'local-fallback';
+    const effectiveConcurrency = workerAlive ? workerInfo.maxConcurrency : this.maxConcurrency;
 
     if (!inputPath || typeof inputPath !== 'string') {
       throw hostError('invalid_params', '입력 이미지 파일 경로(inputPath)를 지정해 주세요.');
@@ -686,6 +774,9 @@ export class UpscaleEngine extends EventEmitter {
     try {
       await fs.copyFile(resolvedInput, source);
       const image = await this._validateImageFile(source, preview, runtime);
+      // Re-sync in-flight count right before committing so concurrency check is accurate
+      await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
+      const { queuedDueToLimit, queueEvents } = this._buildInitialQueueMeta(id, originalName, effectiveConcurrency);
       const job = {
         id,
         ownerId: this.ownerId,
@@ -693,6 +784,9 @@ export class UpscaleEngine extends EventEmitter {
         executorId: null,
         executorPid: null,
         dispatchMode,
+        queuedDueToLimit,
+        queueEvents,
+        notifiedStages: { queued: false, started: false },
         source,
         externalInputPath: resolvedInput,
         requestedOutputPath: outputPath ? path.resolve(String(outputPath)) : null,
@@ -710,6 +804,9 @@ export class UpscaleEngine extends EventEmitter {
       };
       await this._persist(job);
       this.jobs.set(id, job);
+      if (queuedDueToLimit && queueEvents[0]) {
+        this.emit('queueEvent', { stage: 'queued', event: queueEvents[0], job: this.publicJob(job), rawJob: job });
+      }
       this.emit('changed', { reason: 'enqueued', jobId: id });
       if (this.role === 'worker' || dispatchMode === 'local-fallback') {
         setImmediate(() => this._pump());
@@ -721,7 +818,7 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
-  async waitForJob(jobId, signal) {
+  async waitForJob(jobId, signal, onUpdate = null) {
     let existing = this.jobs.get(jobId);
     const executedLocally =
       this.role === 'worker' || (existing && existing.dispatchMode === 'local-fallback' && existing.ownerId === this.ownerId);
@@ -733,17 +830,27 @@ export class UpscaleEngine extends EventEmitter {
     if (!existing) {
       throw hostError('invalid_params', `작업을 찾을 수 없습니다: ${jobId}`);
     }
+    const emitUpdate = job => {
+      try { onUpdate?.(this.publicJob(job)); } catch { /* ignore */ }
+    };
+    emitUpdate(existing);
     if (['completed', 'failed', 'interrupted'].includes(existing.status)) {
       return this.publicJob(existing);
     }
 
     if (!executedLocally) {
+      let lastSig = JSON.stringify(existing);
       while (true) {
         if (signal?.aborted) throw hostError('cancelled', '작업 대기가 취소되었습니다.');
-        await sleep(100);
+        await sleep(80);
         await this.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
         const latest = this.jobs.get(jobId);
         if (!latest) throw hostError('invalid_params', `작업이 삭제되었습니다: ${jobId}`);
+        const sig = JSON.stringify(latest);
+        if (sig !== lastSig) {
+          lastSig = sig;
+          emitUpdate(latest);
+        }
         if (['completed', 'failed', 'interrupted'].includes(latest.status)) {
           return this.publicJob(latest);
         }
@@ -752,7 +859,7 @@ export class UpscaleEngine extends EventEmitter {
 
     return new Promise((resolve, reject) => {
       const list = this.waiters.get(jobId) || [];
-      const entry = { resolve, reject };
+      const entry = { resolve, reject, onUpdate };
       list.push(entry);
       this.waiters.set(jobId, list);
       if (signal) {
@@ -781,12 +888,24 @@ export class UpscaleEngine extends EventEmitter {
     else this.waiters.delete(jobId);
   }
 
+  _notifyWaitersUpdate(job) {
+    const list = this.waiters.get(job.id);
+    if (!list?.length) return;
+    const pub = this.publicJob(job);
+    for (const waiter of list) {
+      try { waiter.onUpdate?.(pub); } catch { /* ignore */ }
+    }
+  }
+
   _settleWaiters(job) {
     const list = this.waiters.get(job.id);
     if (!list?.length) return;
     this.waiters.delete(job.id);
     const pub = this.publicJob(job);
-    for (const waiter of list) waiter.resolve(pub);
+    for (const waiter of list) {
+      try { waiter.onUpdate?.(pub); } catch { /* ignore */ }
+      waiter.resolve(pub);
+    }
   }
 
   async _deliverRequestedOutputs(job) {
@@ -869,7 +988,34 @@ export class UpscaleEngine extends EventEmitter {
       job.executorPid = process.pid;
       job.gpuSlot = lock.slot;
       job.startedAt = nowIso();
+      if (!Array.isArray(job.queueEvents)) job.queueEvents = [];
+      if (!job.notifiedStages) job.notifiedStages = { queued: false, started: false };
+
+      let startedEvent = null;
+      if (job.queuedDueToLimit && !job.queueEvents.some(e => e.stage === 'started')) {
+        const busyNow = Math.max(1, this.activeJobIds.size);
+        startedEvent = {
+          stage: 'started',
+          at: job.startedAt,
+          gpuSlot: lock.slot,
+          busy: busyNow,
+          maxConcurrency: this.maxConcurrency,
+          message: buildQueueMessage('started', {
+            originalName: job.originalName,
+            jobId: job.id,
+            gpuSlot: lock.slot,
+            busy: busyNow,
+            maxConcurrency: this.maxConcurrency,
+          }),
+        };
+        job.queueEvents.push(startedEvent);
+      }
+
       await this._persist(job);
+      this._notifyWaitersUpdate(job);
+      if (startedEvent) {
+        this.emit('queueEvent', { stage: 'started', event: startedEvent, job: this.publicJob(job), rawJob: job });
+      }
       this.emit('changed', { reason: 'started', jobId: job.id });
 
       const expectedOutDir = path.join(this.outputRoot, job.id);

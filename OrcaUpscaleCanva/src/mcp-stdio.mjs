@@ -8,6 +8,7 @@ import {
   PLUGIN_VERSION,
   TILES,
   VALID_MODELS,
+  clampConcurrency,
   pointerFilePath,
   resolvePluginRoot,
 } from './constants.mjs';
@@ -31,8 +32,8 @@ export function buildToolDefinitions() {
       name: 'upscale_image',
       description:
         'Upscale a local PNG, JPEG, or WebP image by exactly 2x using local NVIDIA CUDA Real-ESRGAN. ' +
-        'Jobs are queued into the Orca UpscaleCanva plugin worker (supports configurable parallel GPU execution and true async wait=false handoff). ' +
-        'Preserves 8-bit RGB/RGBA ICC profile and upscales alpha channel separately.',
+        'Jobs are managed by the Orca UpscaleCanva plugin worker parallel GPU queue (configurable 1-8 concurrency). ' +
+        'Requests exceeding the parallel limit are queued automatically and notify the calling bot/agent exactly once while queued and once when promoted to GPU processing.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -63,8 +64,8 @@ export function buildToolDefinitions() {
             type: 'boolean',
             default: true,
             description:
-              'When true (default), waits until GPU inference finishes and returns the completed output paths directly. ' +
-              'When false, hands off to the Orca plugin worker queue and returns immediately with jobId so the bot can keep working while GPU runs in the background.',
+              'When true (default), waits until GPU inference finishes (emitting queue wait/start notifications if queued) and returns completed output paths. ' +
+              'When false, hands off to the plugin worker queue and returns immediately with jobId and queue status.',
           },
           overwrite: {
             type: 'boolean',
@@ -77,7 +78,8 @@ export function buildToolDefinitions() {
           },
           replyTerminalId: {
             type: 'string',
-            description: 'Optional Orca terminalId to receive a completion message automatically when the plugin worker finishes.',
+            description:
+              'Optional Orca terminalId to receive queue wait (once), processing start (once), and completion messages automatically from the plugin worker.',
           },
         },
       },
@@ -113,7 +115,7 @@ export function buildToolDefinitions() {
     },
     {
       name: 'get_upscale_job',
-      description: 'Inspect the status and output file paths of a queued/running/completed UpscaleCanva job.',
+      description: 'Inspect the status, queue transition history, and output file paths of a queued/running/completed UpscaleCanva job.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -167,16 +169,21 @@ export function buildToolDefinitions() {
 }
 
 function formatJobSummary(job) {
+  const queueLines = (job.queueEvents || []).map(ev => ev.message);
+  const prefix = queueLines.length ? `${queueLines.join('\n')}\n` : '';
   if (job.status === 'completed') {
     const outputs = job.results
       .map(r => `- [${r.model}] ${r.outputPath} (${r.outputSize.join('x')}, ${r.elapsedSeconds}s)`)
       .join('\n');
-    return `업스케일 완료 (${job.originalName}, jobId: ${job.id})\n${outputs}`;
+    return `${prefix}업스케일 완료 (${job.originalName}, jobId: ${job.id})\n${outputs}`;
   }
   if (job.status === 'failed') {
-    return `업스케일 실패 (${job.originalName}, jobId: ${job.id}): ${job.error || '알 수 없는 오류'}`;
+    return `${prefix}업스케일 실패 (${job.originalName}, jobId: ${job.id}): ${job.error || '알 수 없는 오류'}`;
   }
-  return `업스케일 작업 큐 등록됨 (${job.originalName}, jobId: ${job.id}, 상태: ${job.status}${job.queuePosition ? `, 대기 ${job.queuePosition}번째` : ''})`;
+  if (job.queuedDueToLimit && job.queueNotice) {
+    return job.queueNotice;
+  }
+  return `업스케일 작업 등록됨 (${job.originalName}, jobId: ${job.id}, 상태: ${job.status}${job.queuePosition ? `, 대기 ${job.queuePosition}번째` : ''})`;
 }
 
 export function createStdioMcpHandler({
@@ -185,26 +192,78 @@ export function createStdioMcpHandler({
   refreshRuntime,
   getSettings,
   startSetup,
+  notify = null,
 }) {
   const tools = buildToolDefinitions();
 
-  async function executeTool(name, args = {}) {
+  function createStageNotifier(progressToken) {
+    const emitted = new Map();
+    return job => {
+      if (!job?.queuedDueToLimit || !Array.isArray(job.queueEvents)) return;
+      let seen = emitted.get(job.id);
+      if (!seen) {
+        seen = new Set();
+        emitted.set(job.id, seen);
+      }
+      for (const ev of job.queueEvents) {
+        if (ev.stage !== 'queued' && ev.stage !== 'started') continue;
+        if (seen.has(ev.stage)) continue;
+        seen.add(ev.stage);
+        if (typeof notify === 'function') {
+          notify({
+            jsonrpc: '2.0',
+            method: 'notifications/message',
+            params: {
+              level: 'info',
+              logger: 'upscale-canva',
+              data: {
+                stage: ev.stage,
+                jobId: job.id,
+                originalName: job.originalName,
+                queuePosition: ev.queuePosition ?? null,
+                gpuSlot: ev.gpuSlot ?? null,
+                busy: ev.busy ?? null,
+                maxConcurrency: ev.maxConcurrency ?? null,
+                message: ev.message,
+              },
+            },
+          });
+          if (progressToken !== undefined && progressToken !== null) {
+            notify({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: {
+                progressToken,
+                progress: ev.stage === 'queued' ? 0 : 1,
+                total: 2,
+                message: ev.message,
+              },
+            });
+          }
+        }
+      }
+    };
+  }
+
+  async function executeTool(name, args = {}, meta = {}) {
     const settings = await getSettings();
     const defaultModel = VALID_MODELS.includes(settings.defaultModel) ? settings.defaultModel : MODEL_NAMES[0];
     const defaultTile = TILES.includes(Number(settings.defaultTile)) ? Number(settings.defaultTile) : 256;
+    const progressToken = meta?.progressToken;
 
     if (name === 'get_upscale_status') {
       const runtime = args.refresh || !getRuntime() ? await refreshRuntime() : getRuntime();
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
-      const workerAlive = await engine.isQueueWorkerAlive();
+      const workerInfo = await engine.getWorkerInfo();
       const payload = {
         service: 'upscale-canva',
         transport: 'stdio',
         version: PLUGIN_VERSION,
-        queueOwner: workerAlive ? 'orca-plugin-worker' : 'local-fallback',
-        workerAlive,
+        queueOwner: workerInfo.alive ? 'orca-plugin-worker' : 'local-fallback',
+        workerAlive: workerInfo.alive,
+        maxConcurrency: workerInfo.maxConcurrency,
         runtime,
-        queue: engine.getQueueSummary(),
+        queue: { ...engine.getQueueSummary(), maxConcurrency: workerInfo.maxConcurrency },
         models: MODEL_NAMES,
         defaultModel,
         defaultTile,
@@ -244,7 +303,8 @@ export function createStdioMcpHandler({
         };
       }
       if (args.wait) {
-        job = await engine.waitForJob(jobId);
+        const emitStage = createStageNotifier(progressToken);
+        job = await engine.waitForJob(jobId, undefined, emitStage);
       }
       return {
         isError: job.status === 'failed',
@@ -256,6 +316,7 @@ export function createStdioMcpHandler({
     if (name === 'upscale_image') {
       if (!getRuntime()?.ready) await refreshRuntime();
       const wait = args.wait !== false;
+      const emitStage = createStageNotifier(progressToken);
       const caller = {
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 MCP',
@@ -271,7 +332,9 @@ export function createStdioMcpHandler({
         preferWorkerQueue: true,
         requireWorker: !wait,
       });
-      const finalJob = wait ? await engine.waitForJob(queued.id) : queued;
+      // Notify once immediately if job entered the waiting queue due to concurrency limit
+      emitStage(queued);
+      const finalJob = wait ? await engine.waitForJob(queued.id, undefined, emitStage) : queued;
       return {
         isError: finalJob.status === 'failed',
         content: [{ type: 'text', text: `${formatJobSummary(finalJob)}\n\n${JSON.stringify(finalJob, null, 2)}` }],
@@ -289,6 +352,7 @@ export function createStdioMcpHandler({
         };
       }
       const wait = args.wait !== false;
+      const emitStage = createStageNotifier(progressToken);
       const caller = {
         kind: 'mcp',
         label: args.callerLabel ? String(args.callerLabel).slice(0, 60) : '세션/봇 배치',
@@ -296,21 +360,23 @@ export function createStdioMcpHandler({
       const resolvedOutDir = args.outputDir ? path.resolve(String(args.outputDir)) : null;
       const queuedJobs = [];
       for (const p of paths) {
-        queuedJobs.push(
-          await engine.enqueueFilePath({
-            inputPath: path.resolve(String(p)),
-            outputPath: resolvedOutDir,
-            model: args.model || defaultModel,
-            tile: args.tile ?? defaultTile,
-            overwrite: Boolean(args.overwrite),
-            caller,
-            replyTerminalId: args.replyTerminalId || null,
-            preferWorkerQueue: true,
-            requireWorker: !wait,
-          })
-        );
+        const queued = await engine.enqueueFilePath({
+          inputPath: path.resolve(String(p)),
+          outputPath: resolvedOutDir,
+          model: args.model || defaultModel,
+          tile: args.tile ?? defaultTile,
+          overwrite: Boolean(args.overwrite),
+          caller,
+          replyTerminalId: args.replyTerminalId || null,
+          preferWorkerQueue: true,
+          requireWorker: !wait,
+        });
+        emitStage(queued);
+        queuedJobs.push(queued);
       }
-      const results = wait ? await Promise.all(queuedJobs.map(j => engine.waitForJob(j.id))) : queuedJobs;
+      const results = wait
+        ? await Promise.all(queuedJobs.map(j => engine.waitForJob(j.id, undefined, emitStage)))
+        : queuedJobs;
       const failedCount = results.filter(j => j.status === 'failed').length;
       const summary = results.map(formatJobSummary).join('\n');
       const payload = { jobs: results, total: results.length, failed: failedCount };
@@ -354,11 +420,11 @@ export function createStdioMcpHandler({
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: { listChanged: false } },
+          capabilities: { tools: { listChanged: false }, logging: {} },
           serverInfo: { name: 'upscale-canva', version: PLUGIN_VERSION },
           instructions:
             'Use upscale_image or upscale_batch to upscale local PNG/JPEG/WebP images 2x on the local NVIDIA GPU. ' +
-            'Jobs are managed by the Orca plugin worker parallel GPU queue (supports async wait=false handoff and live UI sync).',
+            'Jobs exceeding the parallel concurrency limit are queued and emit queue notifications once while waiting and once when GPU processing begins.',
         },
       };
     }
@@ -367,7 +433,7 @@ export function createStdioMcpHandler({
     }
     if (method === 'tools/call') {
       try {
-        const result = await executeTool(params?.name, params?.arguments || {});
+        const result = await executeTool(params?.name, params?.arguments || {}, params?._meta || {});
         return { jsonrpc: '2.0', id, result };
       } catch (err) {
         return {
@@ -405,7 +471,7 @@ export async function runStdioServer() {
   const engine = new UpscaleEngine({
     pluginRoot,
     role: 'client',
-    maxConcurrency: Number(settings.maxConcurrency) || 2,
+    maxConcurrency: clampConcurrency(settings.maxConcurrency),
     dataRoot: resolveDataRoot(settings),
     getRuntime: () => runtimeState,
   });
@@ -413,7 +479,7 @@ export async function runStdioServer() {
 
   const refreshRuntime = async () => {
     settings = await loadSettings();
-    engine.setMaxConcurrency(Number(settings.maxConcurrency) || 2);
+    engine.setMaxConcurrency(clampConcurrency(settings.maxConcurrency));
     runtimeState = await detectRuntime(settings, pluginRoot);
     return runtimeState;
   };
@@ -431,17 +497,18 @@ export async function runStdioServer() {
     return { ok: true, runtime: refreshed };
   };
 
+  const writeResponse = obj => {
+    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+
   const handleMessage = createStdioMcpHandler({
     engine,
     getRuntime: () => runtimeState,
     refreshRuntime,
     getSettings: loadSettings,
     startSetup,
+    notify: writeResponse,
   });
-
-  const writeResponse = obj => {
-    process.stdout.write(`${JSON.stringify(obj)}\n`);
-  };
 
   let pendingCount = 0;
   let stdinEnded = false;

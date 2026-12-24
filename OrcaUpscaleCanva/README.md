@@ -111,6 +111,16 @@ Orca 우측 사이드바에서 **UpscaleCanva** 탭을 엽니다. (또는 `orca 
 | `get_upscale_status` | GPU·CUDA 런타임·워커 큐 상태 확인 | `refresh`(기본 `false`) |
 | `setup_upscaler_runtime` | 새 PC에서 로컬 CUDA 런타임 설치/복구 | `repair`(기본 `false`) |
 
+### 4-4. 병렬 리미트 초과 시 큐 상태 자동 회신 (정확히 2단계 · 각 1회)
+
+동시 실행 중인 작업 수가 `maxConcurrency` 리미트에 도달한 상태에서 추가 요청이 들어오면 자동으로 대기 큐(최대 32건)에 들어가며, 요청한 봇/에이전트에게 아래 두 시점에 **각각 1회씩** 상태 메시지를 회신합니다.
+
+1. **큐 대기 시작 시 (1회)**: `[UpscaleCanva 큐 대기] <파일명> (jobId: ...) — 현재 병렬 처리 한도(2/2)에 도달하여 대기열 1번째로 대기 중입니다.`
+2. **대기 → GPU 처리 전환 시 (1회)**: `[UpscaleCanva 처리 시작] <파일명> (jobId: ...) — 대기열에서 GPU 처리 단계로 전환되었습니다. (슬롯 #1, 동시 처리 2/2)`
+
+- `wait: true` 호출 시: MCP `notifications/message` 및 `notifications/progress`로 실시간 회신되고, 최종 응답(`queueEvents`)에도 기록됩니다.
+- `wait: false` 호출 시: 즉시 응답에 큐 대기 메시지가 포함되며, `replyTerminalId`를 넘긴 경우 워커가 **대기 1회 → 처리 시작 1회 → 완료**를 해당 터미널로 자동 회신합니다.
+
 ---
 
 ## 5. 플러그인 설정 (`Settings → Plugins → UpscaleCanva`)
@@ -121,7 +131,7 @@ Orca 우측 사이드바에서 **UpscaleCanva** 탭을 엽니다. (또는 `orca 
 | `dataRoot` | `%LOCALAPPDATA%\OrcaUpscaleCanva\data` | 업로드 원본, 확대 PNG, 작업 기록 저장 경로 |
 | `defaultModel` | `RealESRGAN_x2plus` | 패널·MCP 기본 확대 모델 |
 | `defaultTile` | `256` | 기본 CUDA 타일 크기 (`32`~`512`) |
-| `maxConcurrency` | `2` | 워커 큐에서 동시 실행할 최대 GPU 병렬 처리 수 (`1`~`4`) |
+| `maxConcurrency` | `2` | 동시 실행할 최대 GPU 병렬 처리 리미트 (`1`~`8`). RTX 4090(24GB) 기준 `2~4` 권장. 초과 요청은 큐(최대 32건)에서 관리 |
 | `notifyOnComplete` | `true` | 작업 완료·실패 시 데스크톱 알림 표시 여부 |
 
 ### 명령 팔레트 커맨드

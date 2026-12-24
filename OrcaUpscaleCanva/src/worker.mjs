@@ -9,6 +9,7 @@ import {
   PLUGIN_VERSION,
   TILES,
   VALID_MODELS,
+  clampConcurrency,
   hostError,
   pointerFilePath,
   resolvePluginRoot,
@@ -20,12 +21,6 @@ let activeCleanup = null;
 
 function isTestRun() {
   return process.env.ORCA_PLUGIN_TEST === '1';
-}
-
-function clampConcurrency(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 2;
-  return Math.max(1, Math.min(4, Math.round(n)));
 }
 
 async function writePluginPointer({ pluginRoot, settings }) {
@@ -268,6 +263,20 @@ export default async function activate(orca) {
     }
   }
 
+  async function handleQueueEvent({ stage, event, job, rawJob }) {
+    if (!event?.message || !rawJob?.replyTerminalId) return;
+    if (stage !== 'queued' && stage !== 'started') return;
+    const claimed = await engine.markQueueStageNotified(job.id, stage).catch(() => false);
+    if (!claimed) return;
+    await orca.host
+      .call('terminal.sendText', { terminalId: rawJob.replyTerminalId, text: event.message, enter: true })
+      .catch(() => {});
+  }
+
+  engine.on('queueEvent', payload => {
+    void handleQueueEvent(payload);
+  });
+
   engine.on('changed', () => {
     void updateStatusBar();
     postPanels('jobs.changed', {
@@ -286,7 +295,7 @@ export default async function activate(orca) {
 
   // Publish worker heartbeat and watch shared queue dir so stdio MCP jobs (including async wait=false) are owned and executed by this plugin worker
   if (!isTestRun()) {
-    engine.startWorkerHeartbeat();
+    await engine.startWorkerHeartbeat();
     engine.startWatching();
   }
 

@@ -73,7 +73,7 @@ function createFakeProcessRunner(hooks: { onGpuStart?: () => void; onGpuEnd?: ()
   };
 }
 
-test('worker activates with parallel queue (default 2x) and zero host refusals', async () => {
+test('worker activates with parallel queue (1-8 configurable) and zero host refusals', async () => {
   const prevTestEnv = process.env.ORCA_PLUGIN_TEST;
   process.env.ORCA_PLUGIN_TEST = '1';
   const tempData = await makeTempDir('orca-uc-worker-');
@@ -83,21 +83,21 @@ test('worker activates with parallel queue (default 2x) and zero host refusals',
       dataRoot: path.join(tempData, 'data'),
       defaultModel: 'RealESRGAN_x2plus',
       defaultTile: 256,
-      maxConcurrency: 2,
+      maxConcurrency: 6,
       notifyOnComplete: false,
     },
   });
   const worker = await mountWorker(workerMain, { host });
   try {
     const state = (await worker.request('studio.state')) as Record<string, any>;
-    assert.equal(state.maxQueued, 8);
-    assert.equal(state.maxConcurrency, 2);
+    assert.equal(state.maxQueued, 32);
+    assert.equal(state.maxConcurrency, 6);
     assert.equal(state.mcp.transport, 'stdio');
     assert.equal(state.mcp.mode, 'worker-queue');
     assert.equal(state.runtime.status, 'needs_setup');
 
     const statusText = (await worker.command('upscale-canva.status')) as string;
-    assert.match(statusText, /병렬 큐/);
+    assert.match(statusText, /최대 동시 6건/);
     assert.deepEqual(worker.refusals, []);
   } finally {
     await worker.deactivate();
@@ -206,7 +206,7 @@ test('plugin worker executes up to maxConcurrency=2 jobs in parallel and finishe
 
   try {
     await workerEngine.init();
-    workerEngine.startWorkerHeartbeat();
+    await workerEngine.startWorkerHeartbeat();
     workerEngine.startWatching();
     await botClient.init();
 
@@ -263,6 +263,130 @@ test('plugin worker executes up to maxConcurrency=2 jobs in parallel and finishe
     const outStat = await fs.stat(asyncBotOut);
     assert.equal(outStat.size, TINY_PNG.length);
   } finally {
+    await workerEngine.shutdown();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('overflow requests beyond maxConcurrency notify caller exactly once when queued and once when processing starts', async () => {
+  const tempDir = await makeTempDir('orca-uc-queue-notify-');
+  const dataRoot = path.join(tempDir, 'data');
+  const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const srcs = await Promise.all(
+    [1, 2, 3].map(async i => {
+      const f = path.join(tempDir, `q-${i}.png`);
+      await fs.writeFile(f, TINY_PNG);
+      return f;
+    })
+  );
+
+  const runtime = {
+    ready: true,
+    status: 'ready',
+    runtimeRoot: tempDir,
+    pythonPath: 'python',
+    modelsDir: path.join(tempDir, 'models'),
+    gpu: 'NVIDIA GeForce RTX 4090',
+    gpuShort: 'RTX 4090',
+  };
+  const runner = createFakeProcessRunner({ delayMs: 180 });
+
+  const workerEngine = new UpscaleEngine({
+    pluginRoot,
+    dataRoot,
+    role: 'worker',
+    maxConcurrency: 2,
+    ownerId: 'notify-worker',
+    getRuntime: () => runtime,
+    processRunner: runner,
+    checkDiskSpace: false,
+  });
+  const botClient = new UpscaleEngine({
+    pluginRoot,
+    dataRoot,
+    role: 'client',
+    ownerId: 'notify-bot',
+    getRuntime: () => runtime,
+    processRunner: runner,
+    checkDiskSpace: false,
+  });
+
+  const mcpNotifications: Array<Record<string, any>> = [];
+  const workerQueueEvents: Array<{ stage: string; jobId: string; message: string }> = [];
+
+  try {
+    await workerEngine.init();
+    await workerEngine.startWorkerHeartbeat();
+    workerEngine.startWatching();
+    workerEngine.on('queueEvent', ({ stage, event, job }) => {
+      workerQueueEvents.push({ stage, jobId: job.id, message: event.message });
+    });
+
+    await botClient.init();
+    const mcpHandle = createStdioMcpHandler({
+      engine: botClient,
+      getRuntime: () => runtime,
+      refreshRuntime: async () => runtime,
+      getSettings: async () => ({ defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 2 }),
+      startSetup: async () => ({ ok: true }),
+      notify: msg => mcpNotifications.push(msg),
+    });
+
+    // Fill 2 parallel slots first
+    const r1 = (await mcpHandle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'upscale_image', arguments: { inputPath: srcs[0], wait: false, callerLabel: '봇 1' } },
+    })) as Record<string, any>;
+    const r2 = (await mcpHandle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'upscale_image', arguments: { inputPath: srcs[1], wait: false, callerLabel: '봇 2' } },
+    })) as Record<string, any>;
+    assert.equal(r1.result.isError, false);
+    assert.equal(r2.result.isError, false);
+    await workerEngine.syncFromDisk({ recoverOrphans: true, emitEvents: true, triggerPump: true });
+
+    // 3rd request exceeds maxConcurrency=2 -> waits in queue, then promotes to running -> completes
+    const thirdRes = (await mcpHandle({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'upscale_image',
+        _meta: { progressToken: 'tok-3' },
+        arguments: { inputPath: srcs[2], wait: true, callerLabel: '봇 3' },
+      },
+    })) as Record<string, any>;
+
+    assert.equal(thirdRes.result.isError, false);
+    const job3 = thirdRes.result.structuredContent;
+    assert.equal(job3.status, 'completed');
+    assert.equal(job3.queuedDueToLimit, true);
+    assert.deepEqual(
+      job3.queueEvents.map((e: any) => e.stage),
+      ['queued', 'started']
+    );
+
+    // Check MCP notifications/message for job3: EXACTLY 1 queued + 1 started
+    const msgEvents = mcpNotifications
+      .filter(n => n.method === 'notifications/message' && n.params?.data?.jobId === job3.id)
+      .map(n => n.params.data.stage);
+    assert.deepEqual(msgEvents, ['queued', 'started']);
+
+    // Check MCP notifications/progress for progressToken 'tok-3': EXACTLY 2 (progress 0 -> queued, progress 1 -> started)
+    const progEvents = mcpNotifications
+      .filter(n => n.method === 'notifications/progress' && n.params?.progressToken === 'tok-3')
+      .map(n => n.params.progress);
+    assert.deepEqual(progEvents, [0, 1]);
+
+    // Check worker-side queueEvents for job3 (used for replyTerminalId delivery): started event fired once
+    const workerStarted = workerQueueEvents.filter(e => e.jobId === job3.id && e.stage === 'started');
+    assert.equal(workerStarted.length, 1);
+  } finally {
+    await botClient.shutdown();
     await workerEngine.shutdown();
     await fs.rm(tempDir, { recursive: true, force: true });
   }

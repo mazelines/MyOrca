@@ -3,17 +3,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '0.3.0';
+export const PLUGIN_VERSION = '0.4.0';
 export const MODEL_NAMES = ['RealESRGAN_x2plus', 'RealESRGAN_x4plus_anime_6B'];
 export const VALID_MODELS = [...MODEL_NAMES, 'both'];
 export const TILES = [32, 64, 128, 256, 512];
 export const MAX_BYTES = 32 * 1024 * 1024;
 export const MAX_PIXELS = 16_000_000;
-export const MAX_JOBS = 8;
+export const MAX_JOBS = 32;
 export const MAX_BATCH = 8;
+export const MIN_CONCURRENCY = 1;
+export const MAX_CONCURRENCY = 8;
+export const DEFAULT_CONCURRENCY = 2;
 export const CHUNK_RAW_BYTES = 450 * 1024;
 export const MIN_FREE_DISK_BYTES = 5 * 1024 ** 3;
 export const REQUIRED_MODEL_FILES = MODEL_NAMES.map(name => `${name}.pth`);
+
+export function clampConcurrency(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_CONCURRENCY;
+  return Math.max(MIN_CONCURRENCY, Math.min(MAX_CONCURRENCY, Math.round(n)));
+}
 
 export const nowIso = () => new Date().toISOString();
 

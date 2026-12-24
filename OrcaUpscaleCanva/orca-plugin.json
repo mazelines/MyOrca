@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "upscale-canva",
   "name": "UpscaleCanva",
-  "version": "0.3.0",
-  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 포트 없이 플러그인 워커 병렬 GPU 큐와 온디맨드 stdio MCP·비동기 작업 위임을 지원합니다.",
+  "version": "0.4.0",
+  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 포트 없이 병렬 GPU 처리 한도(1~8)와 초과분 큐 대기/처리 전환 회신·온디맨드 stdio MCP를 지원합니다.",
   "author": {
     "name": "MazeLine",
     "url": "https://www.mazeline.tech/"
@@ -128,21 +128,29 @@
       },
       {
         "key": "maxConcurrency",
-        "title": "동시 GPU 병렬 처리 수",
-        "description": "플러그인 워커 큐에서 동시에 실행할 최대 CUDA 업스케일 작업 수입니다. RTX 4090 등 고용량 VRAM 환경에서는 2~4 병렬 처리를 권장합니다.",
+        "title": "동시 GPU 병렬 처리 리미트",
+        "description": "동시에 실행할 최대 CUDA 업스케일 작업 수입니다(1~8). 한도를 초과한 요청은 큐에 등록되며, 대기 시작 시 1회·처리 전환 시 1회 요청한 봇/에이전트에 상태 메시지를 회신합니다. RTX 4090(24GB) 기준 2~4를 권장합니다.",
         "type": "integer",
         "default": 2,
         "enum": [
           1,
           2,
           3,
-          4
+          4,
+          5,
+          6,
+          7,
+          8
         ],
         "enumLabels": [
-          "1 (직렬 처리)",
-          "2 (병렬 처리 · 기본)",
-          "3 (병렬 처리)",
-          "4 (최대 병렬)"
+          "1 (직렬 처리 · 8GB GPU 권장)",
+          "2 (병렬 처리 · 기본 권장)",
+          "3 (병렬 처리 · 16~24GB GPU 권장)",
+          "4 (고속 병렬 · RTX 4090 권장)",
+          "5 (고속 병렬)",
+          "6 (고속 병렬)",
+          "7 (고부하 병렬)",
+          "8 (최대 병렬 · 전용 24GB+ VRAM)"
         ]
       },
       {
