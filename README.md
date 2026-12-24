@@ -37,11 +37,15 @@ orca plugin install jplee.upscale-canva --json
 # → 출력된 권한 목록과 --approve <ap1-...> 지문을 확인하고 재실행
 ```
 
-설치가 끝나면 Orca 우측 사이드바에 **UpscaleCanva** 패널이, 하단 상태바에 **⚡ UpscaleCanva** 항목이, 그리고 **Settings → MCP servers → From plugins**에 **`upscale-canva`** MCP 서버가 자동으로 등록됩니다.
+설치가 끝나면 Orca에 다음 항목이 자동으로 등록됩니다.
+- **탭 바 `+` 메뉴**: `U` (**UpscaleCanva 작업실**) — 클릭 시 메인 영역의 넓은 새 탭으로 실행
+- **우측 사이드바**: **UpscaleCanva** 패널
+- **하단 상태바**: **⚡ UpscaleCanva**
+- **Settings → MCP servers → From plugins**: **`upscale-canva`** (세션·봇 자동 연결)
 
 > **병렬 처리 리미트(`1~8`) 변경 위치**:
-> - **패널 안에서 바로 변경**: 우측 사이드바 **UpscaleCanva** → `▶ 처리 설정 (타일 · 병렬 · 메모리)` → `동시 GPU 병렬 리미트` 선택 (RTX 4090 24GB 기준 `2~4` 권장)
-> - **Orca 설정 화면**: **Settings → Plugins** 목록에서 **`UpscaleCanva` 항목을 클릭해 상세 페이지 진입** → 아래쪽 **Settings** 섹션 (패널 설정과 자동 동기화)
+> - **UI 안에서 바로 변경**: 새 탭 작업실 또는 우측 사이드바 **UpscaleCanva** → `▶ 처리 설정 (타일 · 병렬 · 메모리)` → `동시 GPU 병렬 리미트` 선택 (RTX 4090 24GB 기준 `2~4` 권장)
+> - **Orca 설정 화면**: **Settings → Plugins** 목록에서 **`UpscaleCanva` 항목을 클릭해 상세 페이지 진입** → 아래쪽 **Settings** 섹션 (UI 설정과 자동 동기화)
 
 ### 3. 플러그인 업데이트 & 삭제
 
