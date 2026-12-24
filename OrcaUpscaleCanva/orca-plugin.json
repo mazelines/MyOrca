@@ -1,0 +1,153 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "upscale-canva",
+  "name": "UpscaleCanva",
+  "version": "0.1.0",
+  "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. 별도 서버 없이 Orca 패널 UI와 세션/봇용 내장 MCP 도구를 함께 제공합니다.",
+  "author": {
+    "name": "MazeLine",
+    "url": "https://www.mazeline.tech/"
+  },
+  "repository": "https://121.173.111.25/jplee/Orca-Custom-Plugin",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "studio",
+        "title": "UpscaleCanva",
+        "icon": {
+          "path": "M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3M12 15V4m-4 4 4-4 4 4",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "upscale-status",
+        "text": "UpscaleCanva",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "UpscaleCanva 로컬 AI 업스케일러 상태 확인",
+        "command": "upscale-canva.status"
+      }
+    ],
+    "commands": [
+      {
+        "id": "upscale-canva.status",
+        "title": "UpscaleCanva: 런타임 및 MCP 상태 보기"
+      },
+      {
+        "id": "upscale-canva.setup",
+        "title": "UpscaleCanva: 로컬 CUDA 런타임 설치/복구"
+      },
+      {
+        "id": "upscale-canva.upscale",
+        "title": "UpscaleCanva: 이미지 업스케일 실행"
+      },
+      {
+        "id": "upscale-canva.clearCompleted",
+        "title": "UpscaleCanva: 완료된 작업 내역 비우기"
+      }
+    ],
+    "settings": [
+      {
+        "key": "runtimeRoot",
+        "title": "런타임 폴더 경로 (선택)",
+        "description": "Python .venv와 Real-ESRGAN 모델이 위치한 폴더입니다. 비워두면 기존 Upscaler 설치 또는 %LOCALAPPDATA%\\OrcaUpscaleCanva를 자동 탐지합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "예: D:\\MazeLineGit\\Upscaler"
+      },
+      {
+        "key": "dataRoot",
+        "title": "작업 데이터 저장 폴더 (선택)",
+        "description": "업로드 원본, 확대 PNG 결과, 작업 기록을 저장할 폴더입니다. 비워두면 %LOCALAPPDATA%\\OrcaUpscaleCanva\\data를 사용합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "%LOCALAPPDATA%\\OrcaUpscaleCanva\\data"
+      },
+      {
+        "key": "defaultModel",
+        "title": "기본 확대 모델",
+        "description": "패널과 MCP 도구에서 모델을 생략했을 때 사용할 기본 모델입니다.",
+        "type": "string",
+        "default": "RealESRGAN_x2plus",
+        "enum": [
+          "RealESRGAN_x2plus",
+          "RealESRGAN_x4plus_anime_6B",
+          "both"
+        ],
+        "enumLabels": [
+          "기본 2배 (RealESRGAN_x2plus)",
+          "애니메이션 선화 (RealESRGAN_x4plus_anime_6B)",
+          "두 모델 비교 (both)"
+        ]
+      },
+      {
+        "key": "defaultTile",
+        "title": "기본 타일 크기",
+        "description": "CUDA 추론 시 사용할 기본 타일 크기입니다. VRAM 부족 시 자동으로 줄여 재시도합니다.",
+        "type": "integer",
+        "default": 256,
+        "enum": [
+          32,
+          64,
+          128,
+          256,
+          512
+        ]
+      },
+      {
+        "key": "notifyOnComplete",
+        "title": "작업 완료 데스크톱 알림",
+        "description": "이미지 업스케일 작업이 완료되거나 실패했을 때 데스크톱 알림을 표시합니다.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "mcpPort",
+        "title": "내장 MCP 서버 포트 (127.0.0.1)",
+        "description": "세션과 봇이 호출하는 로컬 Streamable HTTP MCP 서버 포트입니다. 기본값 47861 변경 시 manifest의 URL과 맞춰야 합니다.",
+        "type": "integer",
+        "default": 47861,
+        "minimum": 1024,
+        "maximum": 65535
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "upscale-canva",
+        "url": "http://127.0.0.1:47861/mcp"
+      }
+    ]
+  }
+}

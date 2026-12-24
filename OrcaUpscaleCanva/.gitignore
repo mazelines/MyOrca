@@ -1,0 +1,4 @@
+.orca/
+*.log
+.DS_Store
+Thumbs.db

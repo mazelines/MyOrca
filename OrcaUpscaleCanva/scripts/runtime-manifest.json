@@ -1,0 +1,24 @@
+{
+  "python": "3.10.20",
+  "uv": {
+    "name": "uv 0.12.0",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.12.0/uv-x86_64-pc-windows-msvc.zip",
+    "sha256": "68200e25de594df92387186bbfb9d9df606ec1d87efaa0ae0c7f690970e53db6",
+    "directory": "runtime/uv",
+    "executable": "uv.exe"
+  },
+  "models": [
+    {
+      "name": "RealESRGAN_x2plus",
+      "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+      "sha256": "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
+      "file": "models/RealESRGAN_x2plus.pth"
+    },
+    {
+      "name": "RealESRGAN_x4plus_anime_6B",
+      "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
+      "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
+      "file": "models/RealESRGAN_x4plus_anime_6B.pth"
+    }
+  ]
+}
