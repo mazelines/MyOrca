@@ -528,22 +528,38 @@ export default async function activate(orca) {
     `UpscaleCanva worker started (concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue); probing CUDA runtime in background`
   );
 
+  let runtimeRetryTimer = null;
+
   if (!isTestRun()) {
-    void refreshRuntime()
-      .then(rt => {
-        if (deactivated || !rt) return;
-        orca.log(
-          `UpscaleCanva worker ready (runtime=${rt.status}, root=${rt.runtimeRoot}, concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue)`
-        );
-      })
-      .catch(err => {
-        if (deactivated) return;
-        orca.log(`UpscaleCanva runtime probe error: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    const scheduleStartupProbe = (attempt = 1) => {
+      void refreshRuntime()
+        .then(rt => {
+          if (deactivated || !rt) return;
+          orca.log(
+            `UpscaleCanva worker ready (runtime=${rt.status}, root=${rt.runtimeRoot}, concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue)`
+          );
+          if (rt.status === 'error' && attempt < 3) {
+            runtimeRetryTimer = setTimeout(() => {
+              runtimeRetryTimer = null;
+              if (!deactivated && !runtimeState?.ready) scheduleStartupProbe(attempt + 1);
+            }, 15_000);
+            runtimeRetryTimer.unref?.();
+          }
+        })
+        .catch(err => {
+          if (deactivated) return;
+          orca.log(`UpscaleCanva runtime probe error: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    };
+    scheduleStartupProbe(1);
   }
 
   activeCleanup = async () => {
     deactivated = true;
+    if (runtimeRetryTimer) {
+      clearTimeout(runtimeRetryTimer);
+      runtimeRetryTimer = null;
+    }
     for (const d of disposables) {
       try { d?.dispose?.(); } catch { /* ignore */ }
     }

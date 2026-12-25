@@ -77,6 +77,7 @@ export function runProcess(executable, args, options = {}) {
     let pendingOut = '';
     let pendingErr = '';
     const timer = setTimeout(() => {
+      try { options.onTimeout?.(); } catch { /* ignore */ }
       try { child.kill(); } catch { /* ignore */ }
     }, timeoutMs);
     child.stdout.setEncoding('utf8');
@@ -149,9 +150,11 @@ export async function detectRuntime(settings, pluginRoot, options = {}) {
 
   const diagScript = path.join(pluginRoot, 'scripts', 'diagnostics.py');
   try {
+    let timedOut = false;
     const res = await runner(pythonPath, ['-X', 'utf8', diagScript, '--models-dir', modelsDir], {
       cwd: runtimeRoot,
-      timeoutMs: 30000,
+      timeoutMs: 120000,
+      onTimeout: () => { timedOut = true; },
     });
     let parsed = null;
     const trimmed = res.stdout.trim();
@@ -199,7 +202,12 @@ export async function detectRuntime(settings, pluginRoot, options = {}) {
       torch: parsed?.torch ?? null,
       cudaRuntime: parsed?.cudaRuntime ?? null,
       missingModels: parsed?.missingModels ?? missingModels,
-      error: parsed?.error || res.stderr.trim() || 'CUDA 런타임 점검에 실패했습니다.',
+      error:
+        parsed?.error ||
+        res.stderr.trim() ||
+        (timedOut
+          ? 'CUDA 런타임 점검이 제한 시간(120초)을 초과했습니다. 시스템 부하가 낮아진 뒤 다시 확인해 주세요.'
+          : 'CUDA 런타임 점검에 실패했습니다.'),
     };
   } catch (err) {
     return {
