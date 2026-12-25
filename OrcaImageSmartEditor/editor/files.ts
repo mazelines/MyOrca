@@ -127,7 +127,7 @@ export function bindOpen(isDirty: () => boolean, load: (source: Source, insert: 
 export const format = () => element<HTMLSelectElement>('format').value as Format
 
 // Keep a prepared file if a large encode outlasts Orca's user gesture window.
-let prepared: { source: Source, edit: Edit, type: Format, data: ArrayBuffer } | undefined
+let prepared: { source: Source, edit: Edit, type: Format, mimeType: string, data: ArrayBuffer } | undefined
 export function discardPrepared() { prepared = undefined }
 
 export async function exportImage(source: Source, edit: Edit, copy: boolean) {
@@ -144,12 +144,12 @@ export async function exportImage(source: Source, edit: Edit, copy: boolean) {
     notify('저장 준비 중…', 0)
     if (prepared?.source !== source || prepared.edit !== edit || prepared.type !== type) {
       const blob = await encode(source, edit, type)
-      prepared = { source, edit, type, data: await blob.arrayBuffer() }
+      prepared = { source, edit, type, mimeType: blob.type, data: await blob.arrayBuffer() }
     }
     const files = window.orca?.files
     if (!files) throw new Error('Orca 데스크톱 앱에서 저장해 주세요.')
     const result = await files.saveAs({
-      suggestedName, mimeType: 'image/' + type, data: prepared.data.slice(0)
+      suggestedName, mimeType: prepared.mimeType, data: prepared.data.slice(0)
     })
     discardPrepared()
     notify(result.status === 'saved' ? '이미지를 저장했습니다.' : '저장을 취소했습니다.')

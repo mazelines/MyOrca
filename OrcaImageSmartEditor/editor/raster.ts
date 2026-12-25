@@ -1,9 +1,10 @@
 import { adjust, neutral, type Edit, type Size } from './model'
 import { toneTable } from './tone'
 import { cuda } from './transfer'
+import { encodeTga } from './tga'
 
 export type Source = Size & { name: string, bitmap: ImageBitmap }
-export type Format = 'png' | 'jpeg' | 'webp'
+export type Format = 'png' | 'jpeg' | 'webp' | 'tga'
 const maxBytes = 64 * 1024 * 1024
 
 declare module 'orca' {
@@ -198,6 +199,11 @@ export async function encode(source: Source, edit: Edit, format: Format): Promis
   canvas.height = edit.crop.h
   try {
     await renderExport(canvas, source, edit)
+    if (format === 'tga') {
+      const ctx = context(canvas)
+      return encodeTga(canvas.width, canvas.height,
+        (y, rows) => ctx.getImageData(0, y, canvas.width, rows).data, maxBytes)
+    }
     if (format === 'jpeg') {
       const ctx = context(canvas)
       ctx.globalCompositeOperation = 'destination-over'

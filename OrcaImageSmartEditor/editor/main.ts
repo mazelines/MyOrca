@@ -290,7 +290,7 @@ button('cutout').onclick = async () => {
     mask = undefined
     if (format() === 'jpeg') element<HTMLSelectElement>('format').value = 'png'
     commit(next)
-    notify('배경 제거 레이어를 추가했습니다. PNG 또는 WebP로 저장하면 투명도가 유지됩니다.')
+    notify('배경 제거 레이어를 추가했습니다. PNG, WebP 또는 TGA로 저장하면 투명도가 유지됩니다.')
   } finally {
     exporting = false
     refresh()
