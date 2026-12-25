@@ -1,10 +1,12 @@
-# UpscaleCanva — Orca IDE Plugin
+# UpscaleCanva — Orca IDE Plugin (`v0.6.0`)
 
-로컬 **NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러**를 별도 웹 서버(`Start-Web.cmd`)나 포트 개방 없이 **Orca IDE 안에서 바로 사용**할 수 있는 플러그인입니다.
+> **플러그인 키**: `jplee.upscale-canva` · **실행 모드**: `trusted-worker` · **최소 Orca**: `>= 1.4.291` · **네트워크 포트**: `0개 (무포트)`
 
-- **스탠드얼론과 동일한 UI**를 Orca **상단 탭 바 `+` 메뉴(넓은 새 탭 작업실)**와 **우측 사이드바 패널** 양쪽으로 제공합니다. (열려 있는 모든 `.upscalecanva` 탭과 사이드바는 하나의 전역 공유 워커 큐를 실시간으로 함께 표시합니다.)
+로컬 **NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러**를 별도 웹 서버(`Start-Web.cmd`)나 포트 개방 없이 **Orca IDE 안에서 바로 사용**할 수 있는 전용 플러그인입니다.
+
+- **스탠드얼론과 동일한 UI**를 Orca **상단 탭 바 `+` 메뉴(넓은 새 탭 작업실 `.upscalecanva`)**와 **우측 사이드바 패널** 양쪽으로 제공합니다. (열려 있는 모든 `.upscalecanva` 탭과 사이드바는 하나의 전역 공유 워커 큐를 실시간으로 함께 표시합니다.)
 - **Orca 세션 및 봇**에서 내장 `upscale-canva` MCP 도구 또는 자동 생성되는 CLI(`%LOCALAPPDATA%\OrcaUpscaleCanva\upscale-canva.cmd`)로 직접 업스케일을 지시하고, 결과를 호출한 세션으로 바로 회신받을 수 있습니다.
-- **HTTP 서버·포트 없이** 플러그인 워커가 **병렬 GPU 큐**를 직접 관리하므로, 동기 호출(`wait: true`)과 비동기 백그라운드 위임(`wait: false`)을 모두 안정적으로 지원합니다.
+- **HTTP 서버·포트 없이** 플러그인 워커가 **병렬 GPU 큐(`1~8`)**를 직접 관리하므로, 동기 호출(`wait: true`)과 비동기 백그라운드 위임(`wait: false`), 리미트 초과 시 2단계 큐 상태 회신(대기 1회·처리 전환 1회)을 모두 안정적으로 지원합니다.
 
 ---
 
@@ -28,6 +30,10 @@ orca plugin catalog add https://121.173.111.25/jplee/Orca-Custom-Plugin.git --js
 # 2) 플러그인 설치
 orca plugin install jplee.upscale-canva --json
 # 안내된 권한과 --approve <ap1-...> 옵션을 붙여 승인
+
+# 3) 업데이트 / 제거
+orca plugin update jplee.upscale-canva --json
+orca plugin uninstall jplee.upscale-canva --json
 ```
 
 설치 후 확인:
@@ -188,24 +194,45 @@ Real-ESRGAN `float32` (`tile 256`) 기준 작업당 약 1.5~3.0 GB VRAM을 사�
 
 ---
 
-## 6. 아키텍처 요약
+## 6. 아키텍처 및 디렉터리 구조
 
 ```text
-[Orca 새 탭 작업실 / 사이드바 패널 UI] ──(orca.plugin.request/post)──┐
-                                                      ▼
-                                      ┌───────────────────────────────┐
-                                      │   Orca Plugin Worker (Node)   │
-                                      │  • 병렬 GPU 큐 직접 소유/관리  │
-                                      │  • 슬롯 파일 락 (slot-0..N)   │
-                                      │  • fs.watch 실시간 UI/상태바   │
-                                      └───────────────▲───────────────┘
-                                                      │ (공유 디스크 큐 · 포트 0개)
-[Orca 세션 / 봇] ──(온디맨드 stdio MCP)──► [src/mcp-stdio.mjs]
+[Orca 새 탭 작업실 (.upscalecanva) / 사이드바 패널 UI] ──(orca.plugin.request/post + 가시 탭 자동 동기화)──┐
+                                                                                                         ▼
+                                                                             ┌───────────────────────────────────────┐
+                                                                             │       Orca Plugin Worker (Node)       │
+                                                                             │  • 병렬 GPU 큐 직접 소유/관리 (1~8)    │
+                                                                             │  • 슬롯 파일 락 (slot-0..N)           │
+                                                                             │  • worker.json 런타임·열린 뷰 캐시     │
+                                                                             │  • fs.watch 실시간 UI·상태바 동기화    │
+                                                                             └───────────────▲───────────────▲───────┘
+                                                                                             │ (공유 디스크 큐 · 포트 0개)
+[Orca 세션 / 봇 (MCP 연결)]  ──(온디맨드 stdio MCP)──► [src/mcp-stdio.mjs] ──────────────────┘               │
+[기존 Codex/봇 / 터미널 CLI] ──(upscale-canva.cmd)───► [src/cli.mjs] ────────────────────────────────────────┘
 ```
 
 - **무포트**: HTTP 서버나 열린 TCP 포트가 전혀 없습니다.
-- **워커 소유 병렬 큐**: `wait: false` 비동기 호출 후 `stdio` MCP 프로세스가 바로 종료되어도 Orca 플러그인 워커가 끝까지 GPU 처리를 완료합니다.
+- **워커 소유 병렬 큐 & 즉시 응답**: `wait: false` 비동기 호출 후 `stdio` MCP/CLI 프로세스가 바로 종료되어도 Orca 플러그인 워커가 끝까지 GPU 처리를 완료하며, 워커 하트비트(`queue/worker.json`)에 캐시된 CUDA 런타임과 연결 뷰 수(`connectedViews`)를 재사용해 상태 조회가 약 0.1초 내에 응답합니다.
 - **원본 보존·품질 유지**: 16비트·멀티프레임 입력은 안전하게 거부하며, 8비트 RGB/RGBA의 ICC 프로파일 보존·알파 채널 별도 Lanczos 확대·얼굴 복원/추가 샤프닝 미적용 원칙을 유지합니다.
+
+### 플러그인 파일 구성
+
+```text
+OrcaUpscaleCanva/
+├── orca-plugin.json           # Orca Plugin Manifest v2 (panels, customEditors, newFiles, mcpServers, settings)
+├── templates/
+│   └── studio.upscalecanva    # 탭 바 '+' 메뉴용 공유 큐 안내 포함 작업실 템플릿
+├── panel/                     # 새 탭 작업실 / 사이드바 공용 스탠드얼론 동급 UI (HTML/CSS/JS)
+├── src/
+│   ├── worker.mjs             # Orca 플러그인 워커 (병렬 GPU 큐, 하트비트, 포인터/CLI 심 생성)
+│   ├── engine.mjs             # 디스크 공유 큐, 슬롯 락 스케줄러, 2단계 큐 알림
+│   ├── gpu-lock.mjs           # 동시성 1~8 GPU 슬롯 파일 락 풀
+│   ├── mcp-stdio.mjs          # 온디맨드 무포트 stdio MCP 서버
+│   ├── cli.mjs                # MCP 미연결 봇/터미널용 CLI (upscale-canva.cmd)
+│   ├── runtime.mjs            # 로컬 CUDA Python/모델 자동 탐지 및 설치기
+│   └── worker.test.ts         # 단위 테스트 (orca plugin test)
+└── scripts/                   # Real-ESRGAN CUDA 추론, 이미지 검사, 런타임 설치 스크립트
+```
 
 ---
 
@@ -214,7 +241,8 @@ Real-ESRGAN `float32` (`tile 256`) 기준 작업당 약 1.5~3.0 GB VRAM을 사�
 - **플러그인 로그 확인**: `orca plugin logs jplee.upscale-canva --json`
 - **워커 재시작**: `orca plugin restart jplee.upscale-canva --json`
 - **MCP 등록 확인**: `orca mcp list --json`
-- **로컬 검증·테스트**:
+- **CLI 상태 즉시 확인**: `& "$env:LOCALAPPDATA\OrcaUpscaleCanva\upscale-canva.cmd" status --json`
+- **로컬 검증·테스트 (저장소 루트 기준)**:
   ```powershell
   orca plugin validate .\OrcaUpscaleCanva --json
   orca plugin test .\OrcaUpscaleCanva --json
