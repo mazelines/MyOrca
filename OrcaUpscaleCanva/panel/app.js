@@ -1,7 +1,16 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const CHUNK_UPLOAD_BYTES = 450 * 1024;
+const CHUNK_UPLOAD_BYTES = 128 * 1024;
+const MIN_CHUNK_BYTES = 16 * 1024;
+let activeUploadChunkBytes = CHUNK_UPLOAD_BYTES;
+let activeDownloadChunkBytes = CHUNK_UPLOAD_BYTES;
+
+function isTooLargeError(err) {
+  if (!err) return false;
+  if (err.code === 'too_large') return true;
+  return /too[_\s-]?large/i.test(String(err.message || err));
+}
 
 let selected = [];
 let jobs = [];
@@ -119,14 +128,25 @@ async function loadImageAsset(jobId, kind, resultIndex = 0) {
     const chunks = [];
     let offset = 0;
     let totalBytes = 0;
+    let chunkSize = Math.min(info.chunkSize || CHUNK_UPLOAD_BYTES, activeDownloadChunkBytes);
     while (true) {
-      const part = await workerRequest('image.chunk', {
-        jobId,
-        kind,
-        resultIndex,
-        offset,
-        length: info.chunkSize || CHUNK_UPLOAD_BYTES,
-      });
+      let part;
+      try {
+        part = await workerRequest('image.chunk', {
+          jobId,
+          kind,
+          resultIndex,
+          offset,
+          length: chunkSize,
+        });
+      } catch (err) {
+        if (isTooLargeError(err) && chunkSize > MIN_CHUNK_BYTES) {
+          chunkSize = Math.max(MIN_CHUNK_BYTES, Math.floor(chunkSize / 2));
+          activeDownloadChunkBytes = chunkSize;
+          continue;
+        }
+        throw err;
+      }
       if (part.bytesRead > 0) {
         const bytes = base64ToBytes(part.dataBase64);
         chunks.push(bytes);
@@ -448,13 +468,24 @@ async function uploadFileViaWorker(item, model, tile, current, total) {
     totalBytes: buffer.length,
   });
   try {
-    for (let offset = 0; offset < buffer.length; offset += CHUNK_UPLOAD_BYTES) {
-      const slice = buffer.subarray(offset, Math.min(buffer.length, offset + CHUNK_UPLOAD_BYTES));
-      await workerRequest('upload.chunk', {
-        uploadId,
-        dataBase64: bytesToBase64(slice),
-      });
-      const pct = Math.min(100, Math.round(((offset + slice.length) / buffer.length) * 100));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const len = Math.min(activeUploadChunkBytes, buffer.length - offset);
+      const slice = buffer.subarray(offset, offset + len);
+      try {
+        await workerRequest('upload.chunk', {
+          uploadId,
+          dataBase64: bytesToBase64(slice),
+        });
+      } catch (err) {
+        if (isTooLargeError(err) && activeUploadChunkBytes > MIN_CHUNK_BYTES) {
+          activeUploadChunkBytes = Math.max(MIN_CHUNK_BYTES, Math.floor(activeUploadChunkBytes / 2));
+          continue;
+        }
+        throw err;
+      }
+      offset += slice.length;
+      const pct = Math.min(100, Math.round((offset / buffer.length) * 100));
       $('upload-status').textContent = `${current}/${total} · ${item.file.name} · 업로드 ${pct}%`;
     }
     return await workerRequest('upload.commit', { uploadId }, { timeoutMs: 60000 });
@@ -483,7 +514,9 @@ $('submit-job').addEventListener('click', async () => {
     }
     $('upload-status').textContent = `${done}장을 등록했습니다. 아래 작업 내역에서 결과를 확인하세요.`;
   } catch (err) {
-    $('upload-status').textContent = `${done}장 등록 완료. ${err.message}`;
+    const msg = done > 0 ? `${done}장 등록 완료, 이후 실패: ${err.message}` : `등록 실패: ${err.message}`;
+    $('upload-status').textContent = msg;
+    toast(msg);
   } finally {
     submitting = false;
     renderSelected();

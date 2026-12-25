@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { assert, mockHost, mountWorker, test } from 'orca/testing';
 import { runCli } from './cli.mjs';
+import { CHUNK_RAW_BYTES } from './constants.mjs';
 import { UpscaleEngine } from './engine.mjs';
 import { GpuFileLock, GpuSlotPool } from './gpu-lock.mjs';
 import { createStdioMcpHandler } from './mcp-stdio.mjs';
@@ -554,6 +555,83 @@ test('worker heartbeat caches runtime and connectedViews so MCP and CLI reuse it
   } finally {
     await clientEngine.shutdown();
     await workerEngine.shutdown();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('chunked upload and image download keep every RPC message well under 256 KiB isolated-frame limit', async () => {
+  assert.ok(CHUNK_RAW_BYTES <= 128 * 1024, `CHUNK_RAW_BYTES (${CHUNK_RAW_BYTES}) must stay <= 128 KiB`);
+  const encodedSize = Math.ceil(CHUNK_RAW_BYTES / 3) * 4;
+  assert.ok(encodedSize < 200 * 1024, `Base64 chunk (${encodedSize}) must stay comfortably below 256 KiB`);
+
+  const tempDir = await makeTempDir('orca-uc-chunk-');
+  const dataRoot = path.join(tempDir, 'data');
+  const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const runtime = {
+    ready: true,
+    status: 'ready',
+    runtimeRoot: tempDir,
+    pythonPath: 'python',
+    modelsDir: path.join(tempDir, 'models'),
+    gpu: 'NVIDIA GeForce RTX 4090',
+    gpuShort: 'RTX 4090',
+  };
+  const engine = new UpscaleEngine({
+    pluginRoot,
+    dataRoot,
+    role: 'worker',
+    maxConcurrency: 2,
+    getRuntime: () => runtime,
+    processRunner: createFakeProcessRunner({ delayMs: 10 }),
+    checkDiskSpace: false,
+  });
+
+  try {
+    await engine.init();
+    // Create a ~300 KiB payload split into CHUNK_RAW_BYTES pieces
+    const bigPayload = Buffer.concat([TINY_PNG, Buffer.alloc(300 * 1024, 0x42)]);
+    const { uploadId } = await engine.beginUpload({
+      name: 'large-art.png',
+      model: 'RealESRGAN_x2plus',
+      tile: 256,
+      totalBytes: bigPayload.length,
+    });
+    let chunksSent = 0;
+    for (let offset = 0; offset < bigPayload.length; offset += CHUNK_RAW_BYTES) {
+      const slice = bigPayload.subarray(offset, Math.min(bigPayload.length, offset + CHUNK_RAW_BYTES));
+      const b64 = slice.toString('base64');
+      assert.ok(b64.length < 200 * 1024);
+      await engine.appendUploadChunk({ uploadId, dataBase64: b64 });
+      chunksSent++;
+    }
+    assert.ok(chunksSent >= 3);
+    const committed = await engine.commitUpload({ uploadId });
+    const done = await engine.waitForJob(committed.id);
+    assert.equal(done.status, 'completed');
+
+    const info = await engine.getImageInfo({ jobId: done.id, kind: 'original', resultIndex: 0 });
+    assert.equal(info.size, bigPayload.length);
+    assert.equal(info.chunkSize, CHUNK_RAW_BYTES);
+    const reassembled: Buffer[] = [];
+    let readOffset = 0;
+    while (true) {
+      const part = await engine.readImageChunk({
+        jobId: done.id,
+        kind: 'original',
+        resultIndex: 0,
+        offset: readOffset,
+        length: info.chunkSize,
+      });
+      assert.ok(part.dataBase64.length < 200 * 1024);
+      if (part.bytesRead > 0) {
+        reassembled.push(Buffer.from(part.dataBase64, 'base64'));
+        readOffset += part.bytesRead;
+      }
+      if (part.done || part.bytesRead === 0) break;
+    }
+    assert.equal(Buffer.concat(reassembled).equals(bigPayload), true);
+  } finally {
+    await engine.shutdown();
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });

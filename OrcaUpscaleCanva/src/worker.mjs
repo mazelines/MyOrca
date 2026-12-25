@@ -331,10 +331,12 @@ export default async function activate(orca) {
 
   engine.on('changed', () => {
     void updateStatusBar();
-    postPanels('jobs.changed', {
-      queue: engine.getQueueSummary(),
-      jobs: engine.listJobs(100),
-    });
+    const queue = engine.getQueueSummary();
+    let list = engine.listJobs(50);
+    while (list.length > 1 && Buffer.byteLength(JSON.stringify({ queue, jobs: list }), 'utf8') > 220 * 1024) {
+      list = list.slice(0, Math.max(1, Math.floor(list.length / 2)));
+    }
+    postPanels('jobs.changed', { queue, jobs: list });
   });
 
   engine.on('jobFinished', payload => {

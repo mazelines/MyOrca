@@ -24,9 +24,25 @@ const WORKER_HEARTBEAT_MS = 5_000;
 const WORKER_STALE_MS = 20_000;
 
 async function atomicJSON(file, data) {
-  const temp = `${file}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(data, null, 2), { flag: 'wx' });
-  await fs.rename(temp, file);
+  const payload = JSON.stringify(data, null, 2);
+  let lastErr;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(temp, payload, { flag: 'wx' });
+      await fs.rename(temp, file);
+      return;
+    } catch (err) {
+      lastErr = err;
+      await fs.rm(temp, { force: true }).catch(() => {});
+      if (attempt < 4 && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES')) {
+        await sleep(15 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 function isSupportedExt(filename) {
