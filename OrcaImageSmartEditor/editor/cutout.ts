@@ -1,6 +1,6 @@
 import { makeLayer, sourcePoint, type Edit, type Layer, type Size } from './model'
 import { decode, encode, surface, type Source } from './raster'
-import { cutout, type CutoutMode } from './transfer'
+import { cutout } from './transfer'
 import { button, element } from './viewport'
 
 type Options = { local: boolean, credits: number | null, message?: string }
@@ -33,7 +33,7 @@ function place(source: Size, edit: Edit, bitmap: ImageBitmap, id: number) {
 export function cutoutDialog(source: Source, edit: Edit, current: Layer, id: number) {
   const dialog = element<HTMLDialogElement>('cutoutBox')
   const target = element<HTMLSelectElement>('cutoutTarget')
-  const cloud = button('cloudRun'), local = button('localRun')
+  const start = button('cutoutRun')
   const cancel = button('cutoutCancel'), status = element('cutoutStatus')
   const quote = element('cutoutQuote'), info = element('cutoutCloudInfo')
   const controller = new AbortController()
@@ -47,18 +47,18 @@ export function cutoutDialog(source: Source, edit: Edit, current: Layer, id: num
       '현재 자르기 범위에서 배경을 제거합니다. ' + (selected() ? '선택한 레이어' : '기존 레이어') +
       '는 숨기고 결과를 새 레이어로 추가합니다.'
     target.disabled = running
-    local.disabled = running || empty || !options?.local
-    cloud.disabled = running || empty || options?.credits !== 0
+    start.disabled = running || empty || !(options?.local || options?.credits === 0)
   }
   return new Promise<Edit | undefined>(resolve => {
     function close(result?: Edit) {
       controller.abort()
       dialog.close()
-      cloud.onclick = local.onclick = cancel.onclick = target.onchange = dialog.oncancel = null
+      start.onclick = cancel.onclick = target.onchange = dialog.oncancel = null
       resolve(result)
     }
-    async function run(mode: CutoutMode) {
-      if (running || (mode === 'local' ? local.disabled : cloud.disabled)) return
+    async function run() {
+      if (running || start.disabled || !options) return
+      const mode = options.credits === 0 ? 'higgsfield' : 'local'
       running = true
       update()
       try {
@@ -68,10 +68,12 @@ export function cutoutDialog(source: Source, edit: Edit, current: Layer, id: num
         const png = await encode(source, input, 'png')
         signal.throwIfAborted()
         status.textContent = mode === 'local' ? '이 PC에서 배경을 제거하고 있습니다…' : 'Higgsfield 처리 중입니다. 취소해도 전송된 작업은 남을 수 있습니다.'
-        const output = await decode(await cutout(png, mode, signal))
+        const { file, engine } = await cutout(png, mode, signal)
+        const output = await decode(file)
         try {
           signal.throwIfAborted()
           const item = place(source, edit, output.bitmap, id)
+          item.name += engine === 'higgsfield' ? ' · Higgsfield' : ' · 이 PC'
           const layers = edit.layers.map(l => !single || l === current ? { ...l, visible: false } : l)
           if (single) {
             item.opacity = current.opacity
@@ -90,15 +92,13 @@ export function cutoutDialog(source: Source, edit: Edit, current: Layer, id: num
     target.value = 'merged'
     target.options[1].textContent = '선택한 레이어 · ' + current.name
     target.onchange = update
-    cloud.onclick = () => void run('higgsfield')
-    local.onclick = () => void run('local')
+    start.onclick = () => void run()
     cancel.onclick = () => close()
     dialog.oncancel = e => { e.preventDefault(); close() }
     status.textContent = ''
     quote.textContent = '견적 확인 중…'
     info.textContent = '이미지를 보내지 않고 비용만 확인합니다.'
-    const localInfo = element('cutoutLocalInfo')
-    localInfo.textContent = 'BiRefNet으로 처리합니다. 이미지는 이 PC에만 남습니다.'
+    start.textContent = '처리 방법 확인 중…'
     update()
     dialog.showModal()
     void orca.plugin.request('cutout.options', {}, { signal, timeoutMs: 20000 }).then(value => {
@@ -106,11 +106,15 @@ export function cutoutDialog(source: Source, edit: Edit, current: Layer, id: num
       options = value as Options
       const price = options.credits
       quote.textContent = price == null ? '확인 불가' : price + '크레딧'
-      info.textContent = price === 0 ? '선택한 대상의 PNG 한 장을 Higgsfield에 업로드합니다. 0크레딧 견적일 때만 실행합니다.' :
-        options.message || '유료 견적이므로 업로드와 실행을 차단했습니다.'
-      if (!options.local) localInfo.textContent = 'README의 로컬 배경 제거 설치 절차를 확인하세요.'
-      cloud.className = price === 0 ? 'primary' : 'outline'
-      local.className = price !== 0 && options.local ? 'primary' : 'outline'
+      if (price === 0) {
+        info.textContent = 'PNG 한 장을 Higgsfield에 전송합니다. 0크레딧 견적일 때만 실행하며 비용이 바뀌면 이 PC에서 처리합니다.'
+        start.textContent = 'Higgsfield로 무료 배경 제거'
+      } else {
+        info.textContent = (options.message || 'Higgsfield 견적이 유료입니다.') + (options.local
+          ? ' 이미지 전송 없이 이 PC에서 BiRefNet으로 처리합니다.'
+          : ' README의 로컬 배경 제거 설치 절차를 확인하세요.')
+        start.textContent = '이 PC에서 무료 배경 제거'
+      }
       update()
     }).catch(() => {
       if (signal.aborted) return

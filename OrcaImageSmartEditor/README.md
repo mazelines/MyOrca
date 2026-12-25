@@ -43,9 +43,9 @@ Orca 데스크톱에서 **탭 바의 + → ImageSmartEditor 작업실**을 선�
 
 1. 이미지를 열고 상단 **배경 제거**를 누릅니다. 창을 열면 이미지 전송 없이 이 PC에 로그인한 Higgsfield CLI의 크레딧 견적을 조회합니다.
 2. **보이는 레이어 합치기** 또는 **선택한 레이어**를 고릅니다. 현재 자르기 범위와 색 보정을 적용한 PNG 한 장을 사용합니다. 선택 도구의 점선은 처리 범위에 영향을 주지 않습니다.
-3. 다음 중 사용할 방법을 누릅니다.
-   - **Higgsfield에 전송**은 [Higgsfield CLI](https://github.com/higgsfield-ai/cli)의 `image_background_remover` 견적이 0크레딧일 때만 활성화됩니다. 버튼을 누르면 견적을 다시 확인하고 PNG를 Higgsfield에 업로드합니다. 업로드한 이미지의 견적도 0크레딧일 때만 작업을 요청합니다. [웹 배경 제거기](https://higgsfield.ai/apps/image-background-remover)와 CLI의 비용 조건은 다를 수 있습니다. 이미 전송한 파일이나 작업은 취소해도 서비스에 남을 수 있습니다.
-   - **로컬에서 배경 제거**는 [BiRefNet V2 Lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K)와 ONNX Runtime을 사용합니다. 이미지 업로드와 크레딧 사용이 없습니다. 1024×1024 크기로 피사체를 검출하고 원래 해상도에서 기존 알파와 결합합니다.
+3. 견적에 따라 자동으로 선택된 처리 방법을 확인하고 **무료 배경 제거** 버튼을 누릅니다. 실제 처리 위치는 결과 레이어 이름에 표시됩니다.
+   - **0크레딧**이면 [Higgsfield CLI](https://github.com/higgsfield-ai/cli)의 `image_background_remover`를 사용합니다. 버튼을 누르면 견적을 다시 확인하고 PNG를 Higgsfield에 업로드합니다. 업로드한 이미지의 견적도 0크레딧일 때만 작업을 요청합니다. [웹 배경 제거기](https://higgsfield.ai/apps/image-background-remover)와 CLI의 비용 조건은 다를 수 있습니다. 이미 전송한 파일이나 작업은 취소해도 서비스에 남을 수 있습니다.
+   - **유료 또는 견적 확인 불가**이면 이 PC에서 [BiRefNet V2 Lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K)와 ONNX Runtime으로 무료 처리합니다. 처음부터 로컬 처리가 선택되면 이미지가 전송되지 않습니다. 업로드 후 견적이 바뀌어도 유료 작업을 요청하지 않고 로컬로 전환합니다. 1024×1024 크기로 피사체를 검출하고 원래 해상도에서 기존 알파와 결합합니다.
 4. 성공하면 대상 레이어를 숨기고 **배경 제거** 레이어를 추가합니다. 선택한 레이어만 처리했을 때 그 아래의 레이어가 보이면 눈 아이콘으로 숨기세요. **Ctrl+Z**로 이전 레이어 구성을 복구합니다.
 5. **PNG** 또는 **WebP**로 저장합니다. JPG를 선택한 상태에서 배경 제거에 성공하면 저장 형식이 PNG로 바뀝니다.
 

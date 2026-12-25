@@ -118,8 +118,8 @@ export function attachTransfers(orca) {
     if (s.kind === 'local' || s.kind === 'higgsfield') {
       const result = await removeBackground(bytes, s.kind, signal)
       signal.throwIfAborted()
-      keep(panel.id, { bytes: result })
-      return { size: result.length }
+      keep(panel.id, result)
+      return { size: result.bytes.length, engine: result.engine }
     }
     const result = await cudaColor(bytes, input.color, signal)
     keep(panel.id, result)

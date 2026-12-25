@@ -19,7 +19,7 @@ async function send(kind: 'upscale' | 'cuda' | CutoutMode, bytes: Uint8Array, co
     settings = { ...basic, lut: lut ? btoa(String.fromCharCode(...lut)) : null }
   }
   return await orca.plugin.request('transfer.finish', { kind, size: bytes.length, color: settings },
-    { timeoutMs: 110000, signal }) as { id?: string, device?: string, size?: number }
+    { timeoutMs: 110000, signal }) as { id?: string, device?: string, size?: number, engine?: CutoutMode }
 }
 
 async function receive(pixels: Uint8Array, signal?: AbortSignal) {
@@ -37,7 +37,7 @@ export async function cutout(blob: Blob, mode: CutoutMode, signal: AbortSignal) 
   }
   const bytes = new Uint8Array(result.size)
   await receive(bytes, signal)
-  return new File([bytes], 'cutout.png', { type: 'image/png' })
+  return { file: new File([bytes], 'cutout.png', { type: 'image/png' }), engine: result.engine }
 }
 
 export async function upscale(blob: Blob) {

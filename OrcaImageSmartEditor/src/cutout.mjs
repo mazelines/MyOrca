@@ -65,15 +65,16 @@ export async function cutoutOptions(signal) {
   }
 }
 
+// A missing or changed quote always routes to local processing. No cloud job
+// is retried when the result of a submission is unknown.
 export async function freeJob(file, run) {
-  const paid = '0크레딧 견적이 아니어서 Higgsfield 작업을 중단했습니다.'
-  if (await estimate(run, quoteRef) !== 0) throw new Error(paid)
+  if (await estimate(run, quoteRef).catch(() => null) !== 0) return null
   const uploaded = await run(['upload', 'create', file])
   const id = uploaded?.id ?? uploaded?.upload_id
   if (typeof id !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
     throw new Error('업로드한 이미지의 ID를 받지 못했습니다.')
   }
-  if (await estimate(run, id) !== 0) throw new Error(paid)
+  if (await estimate(run, id).catch(() => null) !== 0) return null
   const response = await run(['generate', 'create', model, '--image', id, '--wait', '--wait-timeout', '65s'])
   const job = Array.isArray(response) ? response[0] : response?.jobs?.[0] ?? response
   if (job?.status !== 'completed' || typeof job.result_url !== 'string') throw new Error('Higgsfield 배경 제거가 완료되지 않았습니다.')
@@ -108,10 +109,12 @@ export async function removeBackground(bytes, kind, signal) {
   const file = path.join(dir, 'input.png'), out = path.join(dir, 'output.png')
   try {
     await fs.writeFile(file, bytes, { flag: 'wx' })
+    const url = kind === 'higgsfield' ? await freeJob(file, command(signal)) : null
+    signal?.throwIfAborted()
     let result
-    if (kind === 'higgsfield') {
-      result = await download(await freeJob(file, command(signal)), signal)
-    } else if (kind === 'local') {
+    if (url) {
+      result = await download(url, signal)
+    } else if (kind === 'local' || kind === 'higgsfield') {
       if (!localReady()) throw new Error('README의 로컬 배경 제거 설치 절차를 확인하세요.')
       await exec(python, ['-I', script, file, out], { windowsHide: true, signal, timeout: 90000 })
         .catch(() => { throw new Error('로컬 배경 제거에 실패했습니다. 모델과 Python 환경을 확인하세요.') })
@@ -121,7 +124,7 @@ export async function removeBackground(bytes, kind, signal) {
     if (!isPng(result) || result.length < 33) throw new Error('투명 PNG 결과를 받지 못했습니다.')
     const w = result.readUInt32BE(16), h = result.readUInt32BE(20)
     if (!w || !h || Math.max(w, h) > 16384 || w * h > 64000000) throw new Error('배경 제거 결과 크기가 올바르지 않습니다.')
-    return result
+    return { bytes: result, engine: url ? 'higgsfield' : 'local' }
   } finally {
     for (const name of [file, out]) await fs.unlink(name).catch(() => {})
     await fs.rmdir(dir).catch(() => {})
