@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "image-smart-editor",
+  "name": "ImageSmartEditor",
+  "version": "0.1.0",
+  "description": "새 탭에서 이미지나 로컬 파일 경로를 붙여넣고 색을 보정하거나 원하는 비율로 자른 뒤 PNG, JPEG, WebP로 내보냅니다.",
+  "author": { "name": "MazeLine", "url": "https://www.mazeline.tech/" },
+  "repository": "https://121.173.111.25/jplee/Orca-Custom-Plugin",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "main": "src/worker.mjs",
+  "pluginApi": 1,
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "image-smart-editor",
+        "title": "ImageSmartEditor",
+        "icon": "assets/icon.png",
+        "extensions": [".imagesmarteditor"],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "studio",
+        "title": "ImageSmartEditor 작업실",
+        "icon": "assets/icon.png",
+        "extension": ".imagesmarteditor",
+        "template": "templates/studio.imagesmarteditor"
+      }
+    ]
+  }
+}

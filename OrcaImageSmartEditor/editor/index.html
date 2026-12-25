@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ImageSmartEditor</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./main.ts"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img alt="" src="../assets/icon.png" width="27" height="27"><strong>ImageSmartEditor</strong></div>
+    <button id="open" title="이미지 열기" aria-label="이미지 열기"><i data-icon="folder"></i>열기</button>
+    <button id="openPath" title="파일 경로로 열기" aria-label="파일 경로로 열기"><i data-icon="link"></i><span>경로로 열기</span></button>
+    <button class="icon" id="leftToggle" title="도구 속성 팔레트" aria-label="도구 속성 팔레트"><i data-icon="sliders"></i></button>
+    <button class="icon" id="rightToggle" title="레이어 팔레트" aria-label="레이어 팔레트"><i data-icon="layers"></i></button>
+    <input id="file" type="file" hidden accept="image/png,image/jpeg,image/webp">
+    <div class="spacer"></div>
+    <button class="icon" id="undo" title="실행 취소 (Ctrl+Z)" aria-label="실행 취소" disabled><i data-icon="undo"></i></button>
+    <button class="icon" id="redo" title="다시 실행 (Ctrl+Shift+Z)" aria-label="다시 실행" disabled><i data-icon="redo"></i></button>
+    <b class="divider"></b>
+    <button id="originalView" title="전체 원본 보기" aria-label="전체 원본 보기" aria-pressed="false" disabled><i data-icon="eye"></i><span>원본 보기</span></button>
+    <button id="compare" title="결과 비교 (왼쪽 원본, 오른쪽 작업본)" aria-label="결과 비교" aria-pressed="false" disabled><i data-icon="compare"></i><span>결과 비교</span></button>
+    <button id="upscale" title="현재 작업본을 UpscaleCanva로 보내기" aria-label="UpscaleCanva로 보내기" disabled><i data-icon="send"></i><span>UpscaleCanva</span></button>
+    <button id="copy" title="결과 이미지 복사" aria-label="결과 이미지 복사" disabled><i data-icon="copy"></i><span>복사</span></button>
+    <div class="save">
+      <select id="format" aria-label="저장 형식" title="저장 형식">
+        <option value="png">PNG</option><option value="jpeg">JPG</option><option value="webp">WebP</option>
+      </select>
+      <button class="primary" id="save" disabled><i data-icon="save"></i>저장</button>
+    </div>
+  </header>
+  <main>
+    <div id="tools" role="toolbar" aria-label="작업 도구">
+      <button data-tool="pan" title="화면 이동 (H)" aria-label="화면 이동" aria-pressed="true"><i data-icon="hand"></i></button>
+      <button data-tool="move" title="이동 (V)" aria-label="이동"><i data-icon="move"></i></button>
+      <button data-tool="select" title="선택 (M)" aria-label="선택"><i data-icon="select"></i></button>
+      <button data-tool="brush" title="브러시 (B)" aria-label="브러시"><i data-icon="brush"></i></button>
+      <button data-tool="erase" title="지우개 (E)" aria-label="지우개"><i data-icon="erase"></i></button>
+      <button data-tool="text" title="텍스트 (T)" aria-label="텍스트"><i data-icon="text"></i></button>
+      <button data-tool="zoom" title="확대 (Z) · Alt 클릭으로 축소" aria-label="확대 도구"><i data-icon="zoom"></i></button>
+      <input id="ink" type="color" value="#ff8150" title="브러시 색상" aria-label="브러시 색상">
+    </div>
+    <aside id="options">
+      <nav aria-label="편집 도구">
+        <button id="adjust" aria-pressed="true"><i data-icon="sliders"></i>색 보정</button>
+        <button id="crop" aria-pressed="false"><i data-icon="crop"></i>자르기</button>
+        <button id="layers" aria-pressed="false"><i data-icon="brush"></i>속성</button>
+      </nav>
+      <div class="scroll">
+        <fieldset id="stack" disabled hidden>
+          <section id="paintOptions" hidden>
+            <h2 id="paintTitle">브러시</h2>
+            <div class="actions">
+              <select id="preset" aria-label="브러시 프리셋">
+                <option>샤프펜스</option><option>4B 연필</option><option selected>Pen</option><option>워터컬러</option>
+              </select>
+              <button id="abrOpen" class="outline">ABR 열기</button>
+              <input id="abr" type="file" accept=".abr" hidden>
+            </div>
+            <canvas id="strokeSample" width="460" height="84"></canvas>
+            <label>크기<input id="diameter" type="range" min="1" max="600" value="24"><output></output></label>
+            <label>경도<input id="hardness" type="range" min="0" max="100" value="100"><output></output></label>
+            <label>불투명도<input id="flow" type="range" min="1" max="100" value="100"><output></output></label>
+            <label>간격<input id="spacing" type="range" min="2" max="150" value="10"><output></output></label>
+            <label>손떨림 보정<input id="stabilizer" type="range" min="0" max="100" value="24"><output></output></label>
+            <label>최소 굵기<input id="minimum" type="range" min="1" max="100" value="10"><output></output></label>
+            <label>필압 감도<input id="sensitivity" type="range" min="-100" max="100" value="0"><output></output></label>
+            <div class="pressure"><span id="penStatus">자동 필압</span><meter id="pressure" min="0" max="1" value="0" aria-label="입력 필압"></meter></div>
+          </section>
+          <section id="typeOptions" hidden>
+            <h2>텍스트</h2>
+            <p class="hint">이미지에서 글자를 넣을 곳을 클릭하세요.</p>
+            <textarea id="words" aria-label="텍스트 내용" rows="3" placeholder="텍스트 입력"></textarea>
+            <div class="actions">
+              <select id="font" aria-label="글꼴">
+                <option value="sans-serif">고딕</option><option value="serif">명조</option>
+                <option>Malgun Gothic</option><option>Arial</option><option>Georgia</option><option>Impact</option><option>Consolas</option>
+              </select>
+              <input id="fontSize" type="number" min="1" max="2048" value="64" aria-label="글자 크기">
+              <input id="fontColor" type="color" value="#ffffff" aria-label="글자 색상">
+              <button id="bold" aria-pressed="false" title="굵게"><strong>B</strong></button>
+            </div>
+            <button class="outline" id="newText">새 텍스트 레이어</button>
+          </section>
+          <section id="selectOptions" hidden>
+            <h2>선택 영역</h2>
+            <div class="actions">
+              <select id="shape" aria-label="선택 모양">
+                <option value="rect">사각형</option><option value="oval">타원</option><option value="lasso">올가미</option>
+              </select>
+              <button id="selectAll" class="outline">전체 선택</button>
+            </div>
+            <p class="hint">이미지에서 드래그해 영역을 선택하세요.</p>
+          </section>
+          <section id="moveOptions" hidden>
+            <h2>이동</h2>
+            <p class="hint">드래그하거나 방향키로 이동하세요. 선택 영역이 있으면 해당 부분을 떼어 새 레이어로 옮깁니다.</p>
+          </section>
+          <div id="selectionTools" hidden>
+            <button id="lift">선택 복사</button><button id="trim">자르기</button><button id="clearPixels">지우기</button><button id="deselect">해제</button>
+          </div>
+          <section id="panOptions">
+            <h2>캔버스 보기</h2>
+            <p class="hint">마우스 휠로 확대하고 Space를 누른 채 드래그해 화면을 옮기세요.</p>
+            <div class="actions"><button class="outline" data-action="zoom">100%</button><button class="outline" data-action="fit">화면 맞춤</button></div>
+          </section>
+        </fieldset>
+        <fieldset id="colors" disabled>
+          <small id="target"></small>
+          <canvas id="histogram" width="540" height="112" aria-label="색상 히스토그램" hidden></canvas>
+          <section>
+            <h2><i data-icon="sun"></i>밝기 및 대비<button id="lightReset" title="밝기 및 대비 초기화" aria-label="밝기 및 대비 초기화" class="icon"><i data-icon="reset"></i></button></h2>
+            <div id="light"></div>
+          </section>
+          <section>
+            <h2><i data-icon="palette"></i>색상<button id="colorReset" title="색상 초기화" aria-label="색상 초기화" class="icon"><i data-icon="reset"></i></button></h2>
+            <div id="color"></div>
+          </section>
+        </fieldset>
+        <fieldset id="cut" disabled hidden>
+          <section>
+            <h2><i data-icon="crop"></i>자르기 비율</h2>
+            <div id="ratios">
+              <button data-ratio="0" aria-pressed="true">자유</button>
+              <button data-ratio="1">1 : 1</button>
+              <button data-ratio="4/5">4 : 5</button>
+              <button data-ratio="3/4">3 : 4</button>
+              <button data-ratio="4/3">4 : 3</button>
+              <button data-ratio="3/2">3 : 2</button>
+              <button data-ratio="9/16">9 : 16</button>
+              <button data-ratio="16/9">16 : 9</button>
+              <button data-ratio="source">원본</button>
+            </div>
+            <div id="dimensions">
+              <label>너비<input id="w" type="number" min="1"></label>
+              <label>높이<input id="h" type="number" min="1"></label>
+              <label>X<input id="x" type="number" min="0"></label>
+              <label>Y<input id="y" type="number" min="0"></label>
+            </div>
+            <p class="hint">모서리를 끌어 크기를 조절하세요. 영역 안을 드래그하거나 방향키로 위치를 옮길 수 있습니다.</p>
+          </section>
+          <section>
+            <h2><i data-icon="rotate"></i>회전 및 반전</h2>
+            <div class="actions">
+              <button id="rotate" class="outline"><i data-icon="rotate"></i>90° 회전</button>
+              <button id="flip" class="outline"><i data-icon="flip"></i>좌우 반전</button>
+            </div>
+          </section>
+          <div class="actions">
+            <button id="uncrop" class="outline">영역 초기화</button>
+            <button id="apply" class="primary"><i data-icon="check"></i>적용</button>
+          </div>
+        </fieldset>
+      </div>
+      <details id="wheelPanel" open>
+        <summary>컬러 써클</summary>
+        <canvas id="wheel" width="368" height="368" aria-label="색상환"></canvas>
+        <div id="swatches" aria-label="기본 색상"></div>
+      </details>
+    </aside>
+    <section class="workspace">
+      <div id="stage" tabindex="0" aria-label="이미지 작업 영역">
+        <div id="welcome">
+          <button id="art" title="예제 이미지 열기" aria-label="예제 이미지 열기">
+            <img id="sample" src="../assets/sample.png" alt="노을이 내려앉은 호수와 산" draggable="false">
+            <i data-icon="plus"></i>
+          </button>
+          <h1>편집할 이미지를 놓으세요</h1>
+          <p>이미지나 파일 경로를 복사한 뒤 <kbd>Ctrl</kbd> + <kbd>V</kbd> 로 붙여넣으세요</p>
+          <div class="actions">
+            <button id="choose" class="primary"><i data-icon="folder"></i>이미지 열기</button>
+            <button id="example" class="outline">예제로 시작</button>
+          </div>
+          <small>PNG &nbsp; · &nbsp; JPG &nbsp; · &nbsp; WebP</small>
+        </div>
+        <div id="picture" hidden>
+          <canvas id="preview" aria-label="편집 미리보기"></canvas>
+          <canvas id="before" aria-label="같은 영역의 원본" hidden></canvas>
+          <svg id="marquee" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path fill="none" stroke="black" vector-effect="non-scaling-stroke"/>
+            <path fill="none" stroke="white" stroke-dasharray="5 5" vector-effect="non-scaling-stroke"/>
+          </svg>
+          <div id="tipCursor" hidden></div>
+          <div id="selection" tabindex="0" aria-label="자르기 영역, 방향키로 이동" hidden>
+            <i data-grip="nw"></i><i data-grip="ne"></i><i data-grip="sw"></i><i data-grip="se"></i>
+            <i data-grip="n"></i><i data-grip="e"></i><i data-grip="s"></i><i data-grip="w"></i>
+          </div>
+        </div>
+        <div id="comparison" hidden>
+          <span id="beforeLabel">원본</span><span id="afterLabel">작업본</span>
+          <div id="split" role="slider" tabindex="0" aria-label="원본과 작업본 비교선"
+               aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"
+               title="좌우로 드래그 · 두 번 클릭하면 중앙으로">
+            <i data-icon="split"></i>
+          </div>
+        </div>
+        <span id="original" hidden>원본</span>
+        <div id="notice" role="status" hidden></div>
+      </div>
+      <footer>
+        <span id="name">이미지 없음</span><span id="size"></span>
+        <div class="spacer"></div>
+        <button id="minus" class="icon" title="축소" aria-label="축소" disabled><i data-icon="minus"></i></button>
+        <button id="zoom" title="100% 보기" disabled>—</button>
+        <button id="plus" class="icon" title="확대" aria-label="확대" disabled><i data-icon="plus"></i></button>
+        <button id="fit" title="화면에 맞추기" aria-label="화면에 맞추기" disabled><i data-icon="fit"></i>맞춤</button>
+      </footer>
+    </section>
+    <aside id="right">
+      <details id="navigator" open>
+        <summary>내비게이터</summary>
+        <div id="map">
+          <canvas id="mini" width="240" height="140"></canvas>
+          <i id="visibleRect" hidden></i>
+        </div>
+        <div class="actions">
+          <button data-action="minus" title="축소"><i data-icon="minus"></i></button>
+          <input type="range" id="navZoom" aria-label="확대 비율" min="-6.64" max="5" step=".01" value="0" disabled>
+          <button data-action="plus" title="확대"><i data-icon="plus"></i></button>
+          <button data-action="zoom">100%</button>
+          <button data-action="fit" title="맞춤"><i data-icon="fit"></i></button>
+        </div>
+      </details>
+      <fieldset id="layerDock" disabled>
+          <section>
+            <h2>레이어 <small id="count"></small></h2>
+            <div id="layerActions" class="actions">
+              <button id="blank" title="빈 레이어 추가" aria-label="빈 레이어 추가"><i data-icon="plus"></i></button>
+              <button id="insert" title="이미지를 레이어로 추가" aria-label="이미지를 레이어로 추가"><i data-icon="image"></i></button>
+              <button id="duplicate" title="레이어 복제" aria-label="레이어 복제"><i data-icon="copy"></i></button>
+              <button id="raise" title="위로" aria-label="위로"><i data-icon="up"></i></button>
+              <button id="lower" title="아래로" aria-label="아래로"><i data-icon="down"></i></button>
+              <button id="remove" title="레이어 삭제" aria-label="레이어 삭제"><i data-icon="trash"></i></button>
+            </div>
+            <div id="layerList"></div>
+            <select id="blend" aria-label="혼합 모드">
+              <option value="source-over">표준</option><option value="multiply">곱하기</option><option value="screen">스크린</option>
+              <option value="overlay">오버레이</option><option value="soft-light">소프트 라이트</option>
+              <option value="darken">어둡게</option><option value="lighten">밝게</option><option value="difference">차이</option>
+            </select>
+            <label>불투명도<input id="opacity" type="range" min="0" max="100" value="100"><output></output></label>
+            <p class="hint">속성 탭에서 드롭하거나 붙여넣으면 새 레이어로 추가됩니다.</p>
+          </section>
+      </fieldset>
+      <div class="reset">
+        <label title="저장·복사·전송 시 CUDA 색 보정 사용"><input id="cuda" type="checkbox"> CUDA</label>
+        <button id="reset" disabled><i data-icon="reset"></i>전체 초기화</button>
+      </div>
+      <small id="processor" role="status"></small>
+    </aside>
+  </main>
+  <dialog id="pathBox">
+    <form method="dialog">
+      <h2>파일 경로로 열기</h2>
+      <input type="text" id="path" aria-label="이미지 파일 경로" placeholder="로컬 이미지의 전체 경로를 붙여넣으세요" autocomplete="off" spellcheck="false" autofocus>
+      <p id="pathError" role="alert" hidden></p>
+      <div class="actions"><button value="cancel">취소</button><button value="open" class="primary">열기</button></div>
+    </form>
+  </dialog>
+  <dialog id="replace">
+    <form method="dialog">
+      <h2>새 이미지를 여시겠어요?</h2>
+      <p>저장하지 않은 변경 사항이 사라집니다.</p>
+      <div class="actions"><button value="cancel" autofocus>취소</button><button value="replace" class="primary">새 이미지 열기</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
