@@ -28,6 +28,12 @@ export async function cudaColor(bytes, color, signal) {
   if (!python) throw new Error('CUDA Python 환경이 없습니다.')
   const values = ['brightness','contrast','highlights','shadows','saturation','warmth','tint'].map(k => color?.[k])
   if (values.some(n => !Number.isFinite(n) || Math.abs(n) > 100) || bytes.length % 4) throw new Error('잘못된 색 보정 값입니다.')
+  if (color.lut != null) {
+    if (typeof color.lut !== 'string' || color.lut.length !== 1024 || !/^[A-Za-z0-9+/]+$/.test(color.lut)) {
+      throw new Error('잘못된 색상 변환표입니다.')
+    }
+    values.push(color.lut)
+  }
   return new Promise((resolve, reject) => {
     const proc = spawn(python, ['-I', script, ...values.map(String)], {
       windowsHide: true, signal, timeout: 90000, stdio: ['pipe','pipe','pipe']

@@ -287,6 +287,51 @@ fieldset section { padding: 11px 0 13px }
 input[type=range]::-webkit-slider-runnable-track { height: 3px }
 input[type=range]::-webkit-slider-thumb { width: 10px; height: 10px; border-radius: 2px }
 #histogram { margin-top: 10px; height: 47px }
+.toneRow,.toneValues { display: flex; gap: 5px; align-items: center; margin-top: 9px }
+.toneRow button { flex: 1; height: 26px; padding: 0 3px; gap: 3px; font-size: 11px; position: relative }
+.toneRow button.changed::after {
+  content: ""; position: absolute; bottom: 1px; width: 11px; height: 2px;
+  border-radius: 2px; background: currentColor
+}
+.toneRow svg { width: 14px }
+#toneTabs { gap: 1px; padding: 2px; background: var(--bg); border-radius: 5px }
+#toneTabs button[aria-pressed=true] { color: var(--fg); background: var(--track) }
+#components button { height: 24px; border-color: var(--edge); color: var(--channel) }
+#components button[aria-pressed=true] { border-color: currentColor; background: color-mix(in srgb, currentColor 13%,transparent) }
+#tonePanel section { padding: 0; border: none; margin-top: 10px }
+#tonePanel h2 { font-size: 11px; margin: 10px 0 6px }
+#autoLevels { margin-left: auto; font-size: 11px; height: 22px }
+.toneValues { justify-content: space-between; gap: 8px; margin-top: 3px }
+.toneValues label { flex: 1; max-width: 78px; min-width: 0; font-size: 11px; color: var(--sub); text-align: center }
+.toneValues input { display: block; margin-top: 3px; color: var(--fg); height: 23px; font-size: 12px }
+.levelScale { margin: 0 7px; touch-action: none; cursor: ew-resize }
+#levelHist { display: block; width: 100%; background: #242426; outline: 1px solid #171719 }
+#outScale::before { content: ""; display: block; background: linear-gradient(to right,black,white); height: 14px; outline: 1px solid #171719 }
+.levelHandles { position: relative; height: 16px }
+.levelHandles button {
+  position: absolute; transform: translateX(-50%); padding: 0; width: 16px; height: 17px;
+  border: 0; cursor: ew-resize; filter: drop-shadow(0 1px 2px #0008)
+}
+.levelHandles button::before,.levelHandles button::after {
+  content: ""; position: absolute; width: 14px; height: 12px; background: #bbb;
+  clip-path: polygon(50% 0,100% 70%,100% 100%,0 100%,0 70%); top: 1px
+}
+.levelHandles button::after { width: 11px; height: 10px; top: 2px; background: var(--fill) }
+.levelHandles button:is(:hover,:focus)::before { background: var(--accent) }
+#curvePreset { width: 100%; height: 26px; font-size: 11px; padding: 0 6px; background: var(--bg); border: 1px solid var(--track) }
+#curveAxes { position: relative; margin: 8px 0 10px 8px; padding-bottom: 8px }
+#curveAxes::before,#curveAxes::after { content: ""; position: absolute; background: linear-gradient(to right,#000,#fff) }
+#curveAxes::before { left: -8px; top: 3%; bottom: calc(3% + 8px); width: 5px; background: linear-gradient(to top,#000,#fff) }
+#curveAxes::after { bottom: 0; height: 5px; left: 3%; right: 3% }
+#curveGraph { display: block; width: 100%; touch-action: none; cursor: crosshair; background: #242426 }
+#curveGraph:focus-visible { outline: 1px solid var(--active) }
+#deletePoint { height: 23px; width: 26px; align-self: flex-end; padding: 0 }
+#curveHelp { margin-top: 10px; font-size: 11px }
+#toneReset { margin: 12px 0 }
+#colors:disabled .toneRow button { opacity: 1 }
+@media (max-width: 640px) {
+  #tonePanel { max-width: 280px; margin: auto }
+}
 summary { background: var(--bg); font-weight: 600; padding: 5px 10px; border-block: 1px solid #15151955; cursor: pointer }
 #wheel { display: block; width: min(85%, 20vh, 204px); margin: 6px auto; touch-action: none; cursor: crosshair }
 #swatches { display: flex; margin: 6px 12px 12px }

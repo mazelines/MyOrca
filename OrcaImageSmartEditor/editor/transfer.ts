@@ -1,4 +1,5 @@
 import type { Adjustments } from './model'
+import { toneTable } from './tone'
 const chunk = 384 * 1024
 
 async function send(kind: 'upscale' | 'cuda', bytes: Uint8Array, color?: Adjustments) {
@@ -10,7 +11,13 @@ async function send(kind: 'upscale' | 'cuda', bytes: Uint8Array, color?: Adjustm
     }
     await orca.plugin.request('transfer.write', { kind, offset, data: btoa(text) })
   }
-  return await orca.plugin.request('transfer.finish', { kind, size: bytes.length, color: color ?? null },
+  let settings = null
+  if (color) {
+    const { levels, curves, ...basic } = color
+    const lut = toneTable({ levels, curves })
+    settings = { ...basic, lut: lut ? btoa(String.fromCharCode(...lut)) : null }
+  }
+  return await orca.plugin.request('transfer.finish', { kind, size: bytes.length, color: settings },
     { timeoutMs: 110000 }) as { id?: string, device?: string }
 }
 

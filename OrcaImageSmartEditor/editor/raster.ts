@@ -1,4 +1,5 @@
 import { adjust, neutral, type Edit, type Size } from './model'
+import { toneTable } from './tone'
 import { cuda } from './transfer'
 
 export type Source = Size & { name: string, bitmap: ImageBitmap }
@@ -89,9 +90,10 @@ function correct(ctx: CanvasRenderingContext2D, color: Edit['layers'][number]['c
   if (!Object.values(color).some(Boolean)) return
   const { width, height } = ctx.canvas
   const rows = Math.max(1, Math.floor(1048576 / width))
+  const table = toneTable(color)
   for (let y = 0; y < height; y += rows) {
     const pixels = ctx.getImageData(0, y, width, Math.min(rows, height - y))
-    adjust(pixels.data, color)
+    adjust(pixels.data, color, table)
     ctx.putImageData(pixels, 0, y)
   }
 }

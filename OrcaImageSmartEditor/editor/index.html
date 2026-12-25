@@ -108,6 +108,64 @@
         </fieldset>
         <fieldset id="colors" disabled>
           <small id="target"></small>
+          <div class="toneRow" id="toneTabs" role="group" aria-label="색 보정 도구">
+            <button id="basic" aria-pressed="true">기본</button>
+            <button id="levels" aria-pressed="false" title="레벨 (Ctrl+L)"><i data-icon="levels"></i>레벨</button>
+            <button id="curves" aria-pressed="false" title="곡선 (Ctrl+M)"><i data-icon="curves"></i>곡선</button>
+          </div>
+          <div id="tonePanel" hidden>
+            <div class="toneRow" id="components" role="group" aria-label="보정 채널">
+              <button data-channel="rgb" aria-pressed="true" title="RGB 전체">RGB</button>
+              <button data-channel="red" title="빨강" aria-label="빨강">R</button>
+              <button data-channel="green" title="초록" aria-label="초록">G</button>
+              <button data-channel="blue" title="파랑" aria-label="파랑">B</button>
+            </div>
+            <section id="levelPanel">
+              <h2>입력 레벨<button class="outline" id="autoLevels" title="양끝의 0.1%를 제외한 범위로 입력 레벨 맞추기">자동</button></h2>
+              <div class="levelScale" id="inScale">
+                <canvas id="levelHist" width="512" height="180" aria-label="입력 레벨 히스토그램"></canvas>
+                <div class="levelHandles"></div>
+              </div>
+              <div class="toneValues">
+                <label>검정<input type="number" id="black" min="0" max="254" aria-label="입력 검정"></label>
+                <label>감마<input type="number" id="gamma" min="0.1" max="9.99" step=".01" aria-label="중간톤 감마"></label>
+                <label>흰색<input type="number" id="white" min="1" max="255" aria-label="입력 흰색"></label>
+              </div>
+              <h2>출력 레벨</h2>
+              <div class="levelScale" id="outScale">
+                <div class="levelHandles"></div>
+              </div>
+              <div class="toneValues">
+                <label>검정<input type="number" id="low" min="0" max="255" aria-label="출력 검정"></label>
+                <label>흰색<input type="number" id="high" min="0" max="255" aria-label="출력 흰색"></label>
+              </div>
+            </section>
+            <section id="curvePanel" hidden>
+              <select id="curvePreset" aria-label="곡선 프리셋">
+                <option value="custom" disabled>사용자 정의</option>
+                <option value="linear">직선</option>
+                <option value="contrast">대비 높이기 (S자)</option>
+                <option value="soft">대비 낮추기</option>
+                <option value="lift">밝게</option>
+                <option value="dark">어둡게</option>
+                <option value="negative">반전</option>
+              </select>
+              <div id="curveAxes">
+                <canvas id="curveGraph" width="544" height="544" tabindex="0" aria-label="곡선 편집" aria-describedby="curveHelp"></canvas>
+              </div>
+              <div class="toneValues">
+                <label>입력<input id="curveX" type="number" min="0" max="255"></label>
+                <label>출력<input id="curveY" type="number" min="0" max="255"></label>
+                <button class="outline" id="deletePoint" aria-label="선택한 점 삭제" title="선택한 점 삭제 (Delete)"><i data-icon="trash"></i></button>
+              </div>
+              <p class="hint" id="curveHelp">클릭으로 점을 추가하고 드래그로 이동합니다. 중간점은 우클릭으로 삭제합니다.</p>
+            </section>
+            <div class="toneRow" id="toneReset">
+              <button class="outline" id="channelReset">채널 초기화</button>
+              <button class="outline" id="toolReset">레벨 초기화</button>
+            </div>
+          </div>
+          <div id="basicPanel">
           <canvas id="histogram" width="540" height="112" aria-label="색상 히스토그램" hidden></canvas>
           <section>
             <h2><i data-icon="sun"></i>밝기 및 대비<button id="lightReset" title="밝기 및 대비 초기화" aria-label="밝기 및 대비 초기화" class="icon"><i data-icon="reset"></i></button></h2>
@@ -117,6 +175,7 @@
             <h2><i data-icon="palette"></i>색상<button id="colorReset" title="색상 초기화" aria-label="색상 초기화" class="icon"><i data-icon="reset"></i></button></h2>
             <div id="color"></div>
           </section>
+          </div>
         </fieldset>
         <fieldset id="cut" disabled hidden>
           <section>

@@ -8,6 +8,7 @@ import { drawLayer, encode, surface, type Source } from './raster'
 import { upscale } from './transfer'
 import { bindOpen, discardPrepared, exportImage, format, notify } from './files'
 import { Viewport, button, element, input } from './viewport'
+import { bindTones } from './tonePanel'
 
 let source: Source | undefined
 let edit = initial({ w: 1, h: 1 })
@@ -42,6 +43,14 @@ const view = new Viewport((crop, done) => {
   updateSize()
   if (done) commit(edit)
 })
+
+const syncTones = bindTones(layer, (color, live) => {
+  const next = changeLayer({ ...layer(), color })
+  if (!live) return commit(next)
+  original = false
+  edit = next
+  view.show(source!, edit, false, 0, false, comparing)
+}, refresh)
 
 function updateSize() {
   const { w, h } = size()
@@ -78,6 +87,7 @@ function refresh() {
   if (!source) return
   active = layer().id
   element('target').textContent = edit.layers.length > 1 ? '보정 대상 · ' + layer().name : ''
+  if (!cutting && !stack) syncTones(source, edit)
   renderPanel()
   showMask(edit, cutting || original || comparing ? undefined : mask)
   button('reset').disabled = same(edit, initial(source))
@@ -288,7 +298,18 @@ element('format').onchange = () => {
 document.addEventListener('keydown', e => {
   if (e.isComposing || document.querySelector('dialog[open]')) return
   const key = e.key.toLowerCase()
-  if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
+  if (e.target instanceof HTMLTextAreaElement) return
+  if (source && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (key === 'l' || key === 'm')) {
+    e.preventDefault()
+    if (e.target instanceof HTMLInputElement) e.target.blur()
+    document.body.classList.remove('hide-palettes')
+    chooseMode(false)
+    const tab = button(key === 'l' ? 'levels' : 'curves')
+    tab.click()
+    tab.focus({ preventScroll: true })
+    return
+  }
+  if (e.target instanceof HTMLSelectElement && !(e.ctrlKey || e.metaKey)) return
   if (e.target instanceof HTMLInputElement && e.target.type === 'number') {
     if (key === 'enter') e.target.blur()
     if (key !== 's') return

@@ -1,4 +1,6 @@
 const icons: Record<string, string> = {
+  levels: 'M2 20h20M4 17v-4m4 4V7m4 10V3m4 14V9m4 8v-6',
+  curves: 'M3 3v18h18M4 17C17 17 7 6 21 5',
   send: 'M3 4l18 8-18 8 3-8-3-8ZM6 12h15',
   zoom: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M16 16l6 6M7 10h6M10 7v6',
   hand: 'M5 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v8l2-3q3-2 2 2l-4 8-3 2H9l-3-3-4-6q-1-3 3-1Z',

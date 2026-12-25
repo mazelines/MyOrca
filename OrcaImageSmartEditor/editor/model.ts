@@ -1,3 +1,5 @@
+import { toneTable, type Tone } from './tone'
+
 export type Size = { w: number, h: number }
 export type Rect = Size & { x: number, y: number }
 export type Point = { x: number, y: number }
@@ -6,7 +8,7 @@ export const controls = {
   saturation: '채도', warmth: '색온도', tint: '색조'
 }
 export type Channel = keyof typeof controls
-export type Adjustments = Record<Channel, number>
+export type Adjustments = Record<Channel, number> & Tone
 export type Patch = Point & { pixels: HTMLCanvasElement, erase: boolean, opacity: number }
 export type Caption = { value: string, font: string, size: number, fill: string, bold: boolean }
 export type Layer = Point & {
@@ -137,7 +139,8 @@ export class History {
 }
 
 // Same sRGB math for preview and export. Leave alpha and hidden RGB untouched.
-export function adjust(pixels: Uint8ClampedArray, a: Adjustments) {
+export function adjust(pixels: Uint8ClampedArray, a: Adjustments, lut = toneTable(a)) {
+  const basic = a.brightness || a.contrast || a.highlights || a.shadows || a.saturation || a.warmth || a.tint
   const contrast = 2 ** (a.contrast / 75)
   const offset = 127.5 * (1 - contrast) + a.brightness
   const sat = (1 + a.saturation / 100) * contrast
@@ -146,13 +149,20 @@ export function adjust(pixels: Uint8ClampedArray, a: Adjustments) {
   const blue = -a.warmth * 0.52 + a.tint * 0.16
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] === 0) continue
-    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
-    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    const v = luma / 255
-    const tone = a.shadows * (1 - v) * (1 - v) + a.highlights * v * v
-    const base = luma * contrast + offset + tone
-    pixels[i] = base + (r - luma) * sat + red
-    pixels[i + 1] = base + (g - luma) * sat + green
-    pixels[i + 2] = base + (b - luma) * sat + blue
+    if (basic) {
+      const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      const v = luma / 255
+      const tone = a.shadows * (1 - v) * (1 - v) + a.highlights * v * v
+      const base = luma * contrast + offset + tone
+      pixels[i] = base + (r - luma) * sat + red
+      pixels[i + 1] = base + (g - luma) * sat + green
+      pixels[i + 2] = base + (b - luma) * sat + blue
+    }
+    if (lut) {
+      pixels[i] = lut[pixels[i]]
+      pixels[i + 1] = lut[256 + pixels[i + 1]]
+      pixels[i + 2] = lut[512 + pixels[i + 2]]
+    }
   }
 }
