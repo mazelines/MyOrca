@@ -5,6 +5,52 @@
   "owner": "jplee",
   "plugins": [
     {
+      "id": "jplee.image-smart-editor",
+      "source": {
+        "kind": "git",
+        "url": "https://121.173.111.25/jplee/Orca-Custom-Plugin.git",
+        "ref": "main",
+        "path": "OrcaImageSmartEditor"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "d2a964b5f70b7a2ddaadfbe0d76111dabead08a1",
+          "contentHash": "1deaddd3f224ef54348f592c87d80a8f92e3ac60cfea2c16d14db571f137860f",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "ImageSmartEditor",
+          "contributes": [
+            {
+              "kind": "customEditors",
+              "name": "ImageSmartEditor",
+              "detail": ".imagesmarteditor"
+            },
+            {
+              "kind": "newFiles",
+              "name": "ImageSmartEditor 작업실",
+              "detail": ".imagesmarteditor"
+            }
+          ],
+          "fileTypes": [
+            "imagesmarteditor"
+          ],
+          "editorFileTypes": [
+            "imagesmarteditor"
+          ],
+          "images": {
+            "icon": {
+              "path": "OrcaImageSmartEditor/assets/icon.png",
+              "alt": "ImageSmartEditor",
+              "sha256": "af74b275b86d1104760e099a08e7cc0094461461c332dcbebd2d5221e06acc33",
+              "width": 256,
+              "height": 256
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "jplee.upscale-canva",
       "source": {
         "kind": "git",
