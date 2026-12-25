@@ -14,6 +14,41 @@
       },
       "releases": [
         {
+          "version": "0.1.4",
+          "commit": "9a6d59252de7be8928a472060d413508b9a4bbad",
+          "contentHash": "1a3da75e8e2d7b0815432a25d89b4c0a0a45d6f2a66d434b5f4151959cfe8521",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "ImageSmartEditor",
+          "contributes": [
+            {
+              "kind": "customEditors",
+              "name": "ImageSmartEditor",
+              "detail": ".imagesmarteditor"
+            },
+            {
+              "kind": "newFiles",
+              "name": "ImageSmartEditor 작업실",
+              "detail": ".imagesmarteditor"
+            }
+          ],
+          "fileTypes": [
+            "imagesmarteditor"
+          ],
+          "editorFileTypes": [
+            "imagesmarteditor"
+          ],
+          "images": {
+            "icon": {
+              "path": "OrcaImageSmartEditor/assets/icon.png",
+              "alt": "ImageSmartEditor",
+              "sha256": "af74b275b86d1104760e099a08e7cc0094461461c332dcbebd2d5221e06acc33",
+              "width": 256,
+              "height": 256
+            }
+          }
+        },
+        {
           "version": "0.1.3",
           "commit": "3df417d6511350d9549705ea278696df376bdd3d",
           "contentHash": "5d632a3f265b4da87fbd9b14125d94200f28d13738a397f66f9d333b6738879a",
