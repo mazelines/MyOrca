@@ -2,8 +2,8 @@
 
 로컬 **NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러**를 별도 웹 서버(`Start-Web.cmd`)나 포트 개방 없이 **Orca IDE 안에서 바로 사용**할 수 있는 플러그인입니다.
 
-- **스탠드얼론과 동일한 UI**를 Orca **상단 탭 바 `+` 메뉴(넓은 새 탭 작업실)**와 **우측 사이드바 패널** 양쪽으로 제공합니다.
-- **Orca 세션 및 봇**에서 내장 `upscale-canva` MCP 도구로 직접 업스케일을 지시하고, 결과를 호출한 세션으로 바로 회신받을 수 있습니다.
+- **스탠드얼론과 동일한 UI**를 Orca **상단 탭 바 `+` 메뉴(넓은 새 탭 작업실)**와 **우측 사이드바 패널** 양쪽으로 제공합니다. (열려 있는 모든 `.upscalecanva` 탭과 사이드바는 하나의 전역 공유 워커 큐를 실시간으로 함께 표시합니다.)
+- **Orca 세션 및 봇**에서 내장 `upscale-canva` MCP 도구 또는 자동 생성되는 CLI(`%LOCALAPPDATA%\OrcaUpscaleCanva\upscale-canva.cmd`)로 직접 업스케일을 지시하고, 결과를 호출한 세션으로 바로 회신받을 수 있습니다.
 - **HTTP 서버·포트 없이** 플러그인 워커가 **병렬 GPU 큐**를 직접 관리하므로, 동기 호출(`wait: true`)과 비동기 백그라운드 위임(`wait: false`)을 모두 안정적으로 지원합니다.
 
 ---
@@ -98,10 +98,33 @@ orca plugin install jplee.upscale-canva --json
 
 ```text
 이미지 2배 업스케일이 필요할 때는 `upscale-canva` MCP의 `upscale_image` 또는 `upscale_batch` 도구를 사용한다.
+- 열려 있는 `.upscalecanva` 탭(`untitled.upscalecanva` 등)과 사이드바 패널은 모두 동일한 전역 공유 워커 큐를 실시간으로 보여준다. 탭/포트 탐색이나 새 `.upscalecanva` 파일 생성 없이 `list_upscale_jobs` / `upscale_image`를 바로 호출하면 열려 있는 작업실에 즉시 반영된다.
 - `inputPath`에 원본 이미지 경로(절대 경로 또는 워크스페이스 상대 경로), `outputPath`에 저장할 경로 또는 폴더를 지정한다.
 - 일반 원화는 `RealESRGAN_x2plus`, 애니메이션/선화는 `RealESRGAN_x4plus_anime_6B`, 비교가 필요하면 `both`를 사용한다.
-- `callerLabel`에 내 봇 이름을 넣어 사이드바 작업 내역에서 구분되게 한다.
+- `callerLabel`에 내 봇 이름을 넣어 작업 내역에서 구분되게 한다.
 - 결과를 바로 써야 하면 `wait: true`(기본값), 다른 작업을 병행하려면 `wait: false`로 큐에 맡긴 뒤 `get_upscale_job`으로 회수한다.
+- 만약 기존 장기 Codex/Copilot 봇이나 서브워커 등 `upscale-canva` MCP가 아직 연결되지 않은 세션이라면 `%LOCALAPPDATA%\OrcaUpscaleCanva\upscale-canva.cmd` CLI로 동일한 플러그인 워커 큐를 바로 호출할 수 있다.
+```
+
+### 4-2b. MCP가 연결되지 않은 기존 봇/터미널용 CLI 폴백 (`upscale-canva.cmd`)
+
+플러그인 설치 전에 생성된 장기 **Codex / Copilot 봇 세션**이나 기존 워크스페이스에서는 Orca의 `enabledForNewWorkspaces` 정책상 `upscale-canva` MCP 도구가 바로 보이지 않을 수 있습니다.
+
+1. **MCP 직접 연결**: **Settings → MCP servers → `upscale-canva`**에서 해당 워크스페이스/에이전트 연결을 켜고 장기 세션을 새로 시작합니다.
+2. **즉시 CLI 호출 (세션 재시작 불필요)**: 플러그인 워커가 `%LOCALAPPDATA%\OrcaUpscaleCanva\upscale-canva.cmd`를 자동 생성하므로, 어떤 봇이나 터미널에서도 동일한 병렬 GPU 큐에 바로 작업을 등록할 수 있습니다. (워커에 캐시된 런타임 상태를 재사용하므로 즉시 응답합니다.)
+
+```powershell
+# 상태 및 열린 UpscaleCanva 탭 수 확인
+& "$env:LOCALAPPDATA\OrcaUpscaleCanva\upscale-canva.cmd" status --json
+
+# 기존 작업 목록 확인
+& "$env:LOCALAPPDATA\OrcaUpscaleCanva\upscale-canva.cmd" list --json
+
+# 단일 이미지 2배 업스케일 (완료까지 대기)
+& "$env:LOCALAPPDATA\OrcaUpscaleCanva\upscale-canva.cmd" upscale "D:\art\hero.png" --output "D:\art\hero-2x.png" --model RealESRGAN_x4plus_anime_6B --caller "프로듀서 봇" --json
+
+# 비동기 백그라운드 위임 (--no-wait)
+& "$env:LOCALAPPDATA\OrcaUpscaleCanva\upscale-canva.cmd" upscale "D:\art\hero.png" --no-wait --json
 ```
 
 ### 4-3. 제공 MCP 도구 레퍼런스

@@ -9,6 +9,7 @@ import {
   TILES,
   VALID_MODELS,
   clampConcurrency,
+  cliShimPath,
   pointerFilePath,
   resolvePluginRoot,
 } from './constants.mjs';
@@ -32,7 +33,7 @@ export function buildToolDefinitions() {
       name: 'upscale_image',
       description:
         'Upscale a local PNG, JPEG, or WebP image by exactly 2x using local NVIDIA CUDA Real-ESRGAN. ' +
-        'Jobs are managed by the Orca UpscaleCanva plugin worker parallel GPU queue (configurable 1-8 concurrency). ' +
+        'Jobs run in the single shared Orca UpscaleCanva plugin worker parallel GPU queue (1-8 concurrency) and automatically appear live in every open .upscalecanva tab (e.g. untitled.upscalecanva) and the UpscaleCanva sidebar panel — do NOT search for open tabs/ports or create/edit .upscalecanva files. ' +
         'Requests exceeding the parallel limit are queued automatically and notify the calling bot/agent exactly once while queued and once when promoted to GPU processing.',
       inputSchema: {
         type: 'object',
@@ -132,7 +133,8 @@ export function buildToolDefinitions() {
     },
     {
       name: 'list_upscale_jobs',
-      description: 'List recent UpscaleCanva jobs across both the Orca sidebar panel and agent/bot MCP calls.',
+      description:
+        'List recent UpscaleCanva jobs across the single shared worker queue displayed by every open .upscalecanva tab, the sidebar panel, and all agent/bot MCP/CLI calls.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -144,7 +146,8 @@ export function buildToolDefinitions() {
     },
     {
       name: 'get_upscale_status',
-      description: 'Check local CUDA runtime readiness, detected GPU, plugin worker queue status, concurrency limit, and paths.',
+      description:
+        'Check local CUDA runtime readiness, detected GPU, plugin worker queue status, connected open .upscalecanva editor tabs/panels, concurrency limit, and CLI fallback path.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -189,12 +192,26 @@ function formatJobSummary(job) {
 export function createStdioMcpHandler({
   engine,
   getRuntime,
+  setRuntime = null,
   refreshRuntime,
   getSettings,
   startSetup,
   notify = null,
 }) {
   const tools = buildToolDefinitions();
+
+  async function resolveRuntime({ refresh = false } = {}) {
+    if (!refresh) {
+      const cached = getRuntime();
+      if (cached?.ready) return cached;
+      const workerInfo = await engine.getWorkerInfo();
+      if (workerInfo.alive && workerInfo.runtime?.ready) {
+        if (typeof setRuntime === 'function') setRuntime(workerInfo.runtime);
+        return workerInfo.runtime;
+      }
+    }
+    return refreshRuntime();
+  }
 
   function createStageNotifier(progressToken) {
     const emitted = new Map();
@@ -252,16 +269,21 @@ export function createStdioMcpHandler({
     const progressToken = meta?.progressToken;
 
     if (name === 'get_upscale_status') {
-      const runtime = args.refresh || !getRuntime() ? await refreshRuntime() : getRuntime();
+      const runtime = await resolveRuntime({ refresh: Boolean(args.refresh) });
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
       const workerInfo = await engine.getWorkerInfo();
       const payload = {
         service: 'upscale-canva',
         transport: 'stdio',
         version: PLUGIN_VERSION,
+        sharedCanvasMode: 'global-worker-queue',
         queueOwner: workerInfo.alive ? 'orca-plugin-worker' : 'local-fallback',
         workerAlive: workerInfo.alive,
+        connectedViews: workerInfo.connectedViews || { total: 0, editors: 0, panels: 0 },
         maxConcurrency: workerInfo.maxConcurrency,
+        cliShim: cliShimPath(),
+        usageNote:
+          'All open .upscalecanva tabs (e.g. untitled.upscalecanva) and the sidebar panel share this single live worker queue. Call list_upscale_jobs and upscale_image directly without searching tabs or creating .upscalecanva files.',
         runtime,
         queue: { ...engine.getQueueSummary(), maxConcurrency: workerInfo.maxConcurrency },
         models: MODEL_NAMES,
@@ -284,8 +306,14 @@ export function createStdioMcpHandler({
 
     if (name === 'list_upscale_jobs') {
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: false });
+      const workerInfo = await engine.getWorkerInfo();
       const jobs = engine.listJobs(args.limit ?? 20, args.status ?? null);
-      const payload = { jobs, queue: engine.getQueueSummary() };
+      const payload = {
+        sharedCanvasMode: 'global-worker-queue',
+        connectedViews: workerInfo.connectedViews || { total: 0, editors: 0, panels: 0 },
+        jobs,
+        queue: { ...engine.getQueueSummary(), maxConcurrency: workerInfo.maxConcurrency },
+      };
       return {
         content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
         structuredContent: payload,
@@ -314,7 +342,7 @@ export function createStdioMcpHandler({
     }
 
     if (name === 'upscale_image') {
-      if (!getRuntime()?.ready) await refreshRuntime();
+      await resolveRuntime({ refresh: false });
       const wait = args.wait !== false;
       const emitStage = createStageNotifier(progressToken);
       const caller = {
@@ -343,7 +371,7 @@ export function createStdioMcpHandler({
     }
 
     if (name === 'upscale_batch') {
-      if (!getRuntime()?.ready) await refreshRuntime();
+      await resolveRuntime({ refresh: false });
       const paths = Array.isArray(args.inputPaths) ? args.inputPaths : [];
       if (!paths.length || paths.length > MAX_BATCH) {
         return {
@@ -423,7 +451,8 @@ export function createStdioMcpHandler({
           capabilities: { tools: { listChanged: false }, logging: {} },
           serverInfo: { name: 'upscale-canva', version: PLUGIN_VERSION },
           instructions:
-            'Use upscale_image or upscale_batch to upscale local PNG/JPEG/WebP images 2x on the local NVIDIA GPU. ' +
+            'Use upscale_image or upscale_batch to upscale local PNG/JPEG/WebP images 2x on the local NVIDIA GPU via the single shared Orca UpscaleCanva plugin worker queue. ' +
+            'All open .upscalecanva tabs (such as untitled.upscalecanva) and the sidebar panel are live views of this same shared queue — never search for open tabs/ports/plugin files or create/edit .upscalecanva files; call list_upscale_jobs to check existing work and upscale_image directly, and every open tab updates live automatically. ' +
             'Jobs exceeding the parallel concurrency limit are queued and emit queue notifications once while waiting and once when GPU processing begins.',
         },
       };
@@ -504,6 +533,9 @@ export async function runStdioServer() {
   const handleMessage = createStdioMcpHandler({
     engine,
     getRuntime: () => runtimeState,
+    setRuntime: next => {
+      runtimeState = next;
+    },
     refreshRuntime,
     getSettings: loadSettings,
     startSetup,

@@ -775,18 +775,51 @@ $('runtime-setup-btn').addEventListener('click', async () => {
   }
 });
 
+let lastSyncAt = 0;
+let syncInFlight = false;
+
 async function refreshJobs() {
   const res = await workerRequest('jobs.list', { limit: 100 });
+  lastSyncAt = Date.now();
   renderJobs(res.jobs || []);
+}
+
+async function silentSyncJobs({ force = false } = {}) {
+  if (syncInFlight) return;
+  if (!force && Date.now() - lastSyncAt < 2000) return;
+  syncInFlight = true;
+  try {
+    await refreshJobs();
+  } catch {
+    // Silent resilience sync; ignore transient worker restarts
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+async function sendPanelHeartbeat() {
+  if (document.visibilityState === 'hidden') return;
+  if (Date.now() - lastSyncAt >= 3500) {
+    await silentSyncJobs({ force: true });
+    return;
+  }
+  try {
+    await workerRequest('panel.heartbeat');
+  } catch {
+    // Ignore transient heartbeat errors
+  }
 }
 
 async function boot() {
   // Complete document handshake cleanly when opened as a main editor tab via the + menu
   if (window.orca?.document?.onDidChange) {
-    window.orca.document.onDidChange(() => {});
+    window.orca.document.onDidChange(() => {
+      void silentSyncJobs({ force: true });
+    });
   }
   if (window.orca?.plugin?.on) {
     window.orca.plugin.on('jobs.changed', payload => {
+      lastSyncAt = Date.now();
       if (Array.isArray(payload?.jobs)) renderJobs(payload.jobs);
     });
     window.orca.plugin.on('runtime.changed', payload => {
@@ -806,14 +839,27 @@ async function boot() {
     });
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void silentSyncJobs({ force: true });
+    }
+  });
+  window.addEventListener('focus', () => {
+    void silentSyncJobs({ force: false });
+  });
+
   try {
     const state = await workerRequest('studio.state', undefined, { timeoutMs: 60000 });
+    lastSyncAt = Date.now();
     applyStudioState(state);
   } catch (err) {
     toast(`워커 연결 오류: ${err.message}`);
   }
 
   setInterval(updateRunningTimers, 1000);
+  setInterval(() => {
+    void sendPanelHeartbeat();
+  }, 4000);
 }
 
 boot();

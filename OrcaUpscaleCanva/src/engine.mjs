@@ -58,6 +58,7 @@ export class UpscaleEngine extends EventEmitter {
     super();
     this.pluginRoot = options.pluginRoot;
     this.getRuntime = options.getRuntime;
+    this.getConnectedViews = options.getConnectedViews || null;
     this.dataRoot = options.dataRoot;
     this.processRunner = options.processRunner || runProcess;
     this.checkDiskSpace = options.checkDiskSpace ?? true;
@@ -132,10 +133,17 @@ export class UpscaleEngine extends EventEmitter {
   async _writeWorkerHeartbeat() {
     if (this.role !== 'worker') return;
     try {
+      const rt = typeof this.getRuntime === 'function' ? this.getRuntime() : null;
+      const connectedViews =
+        typeof this.getConnectedViews === 'function'
+          ? this.getConnectedViews()
+          : { total: 0, editors: 0, panels: 0 };
       await atomicJSON(this.workerAliveFile, {
         pid: process.pid,
         ownerId: this.ownerId,
         maxConcurrency: this.maxConcurrency,
+        runtime: rt && typeof rt === 'object' ? rt : null,
+        connectedViews,
         updatedAt: Date.now(),
       });
     } catch {
@@ -143,22 +151,58 @@ export class UpscaleEngine extends EventEmitter {
     }
   }
 
+  async refreshWorkerHeartbeat() {
+    await this._writeWorkerHeartbeat();
+  }
+
   async getWorkerInfo() {
     if (this.role === 'worker' && this.accepting) {
-      return { alive: true, pid: process.pid, maxConcurrency: this.maxConcurrency };
+      const rt = typeof this.getRuntime === 'function' ? this.getRuntime() : null;
+      const connectedViews =
+        typeof this.getConnectedViews === 'function'
+          ? this.getConnectedViews()
+          : { total: 0, editors: 0, panels: 0 };
+      return {
+        alive: true,
+        pid: process.pid,
+        maxConcurrency: this.maxConcurrency,
+        runtime: rt && typeof rt === 'object' ? rt : null,
+        connectedViews,
+        updatedAt: Date.now(),
+      };
     }
     try {
       const raw = await fs.readFile(this.workerAliveFile, 'utf8');
       const info = JSON.parse(raw);
-      if (!info?.pid || !isProcessAlive(info.pid)) return { alive: false, maxConcurrency: this.maxConcurrency };
+      if (!info?.pid || !isProcessAlive(info.pid)) {
+        return {
+          alive: false,
+          maxConcurrency: this.maxConcurrency,
+          runtime: null,
+          connectedViews: { total: 0, editors: 0, panels: 0 },
+          updatedAt: null,
+        };
+      }
       const fresh = Date.now() - Number(info.updatedAt || 0) <= WORKER_STALE_MS;
       return {
         alive: fresh,
         pid: info.pid,
         maxConcurrency: clampConcurrency(info.maxConcurrency ?? this.maxConcurrency),
+        runtime: fresh && info.runtime && typeof info.runtime === 'object' ? info.runtime : null,
+        connectedViews:
+          fresh && info.connectedViews && typeof info.connectedViews === 'object'
+            ? info.connectedViews
+            : { total: 0, editors: 0, panels: 0 },
+        updatedAt: info.updatedAt ?? null,
       };
     } catch {
-      return { alive: false, maxConcurrency: this.maxConcurrency };
+      return {
+        alive: false,
+        maxConcurrency: this.maxConcurrency,
+        runtime: null,
+        connectedViews: { total: 0, editors: 0, panels: 0 },
+        updatedAt: null,
+      };
     }
   }
 

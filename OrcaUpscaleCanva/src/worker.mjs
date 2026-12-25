@@ -10,6 +10,7 @@ import {
   TILES,
   VALID_MODELS,
   clampConcurrency,
+  cliShimPath,
   hostError,
   pointerFilePath,
   resolvePluginRoot,
@@ -25,11 +26,15 @@ function isTestRun() {
 
 async function writePluginPointer({ pluginRoot, settings }) {
   const file = pointerFilePath();
+  const shimFile = cliShimPath();
+  const cliEntry = path.join(pluginRoot, 'src', 'cli.mjs');
   await fs.mkdir(path.dirname(file), { recursive: true });
   const payload = {
     version: PLUGIN_VERSION,
     pluginRoot,
     mcpEntry: path.join(pluginRoot, 'src', 'mcp-stdio.mjs'),
+    cliEntry,
+    cliShim: shimFile,
     updatedAt: new Date().toISOString(),
     settings: {
       runtimeRoot: settings.runtimeRoot ?? '',
@@ -43,6 +48,17 @@ async function writePluginPointer({ pluginRoot, settings }) {
   const temp = `${file}.${randomUUID()}.tmp`;
   await fs.writeFile(temp, JSON.stringify(payload, null, 2), { flag: 'wx' });
   await fs.rename(temp, file);
+
+  const shimContent =
+    process.platform === 'win32'
+      ? `@echo off\r\nnode "${cliEntry}" %*\r\n`
+      : `#!/bin/sh\nexec node "${cliEntry}" "$@"\n`;
+  const shimTemp = `${shimFile}.${randomUUID()}.tmp`;
+  await fs.writeFile(shimTemp, shimContent, { flag: 'wx' });
+  if (process.platform !== 'win32') {
+    await fs.chmod(shimTemp, 0o755).catch(() => {});
+  }
+  await fs.rename(shimTemp, shimFile);
   return file;
 }
 
@@ -56,6 +72,38 @@ export default async function activate(orca) {
   let pointerPath = pointerFilePath();
   let pointerReady = false;
   let pointerError = null;
+  const connectedViews = new Map();
+  const VIEW_TTL_MS = 45_000;
+
+  function getConnectedViewsSummary() {
+    const cutoff = Date.now() - VIEW_TTL_MS;
+    let editors = 0;
+    let panels = 0;
+    for (const [id, info] of connectedViews.entries()) {
+      if (info.lastSeenAt < cutoff) {
+        connectedViews.delete(id);
+        continue;
+      }
+      if (info.surface === 'editor') editors++;
+      else panels++;
+    }
+    return { total: editors + panels, editors, panels };
+  }
+
+  function touchView(context) {
+    const panel = context?.panel;
+    if (!panel?.id) return;
+    const prev = connectedViews.get(panel.id);
+    connectedViews.set(panel.id, {
+      id: panel.id,
+      surface: panel.surface || 'panel',
+      contributionId: panel.contributionId || '',
+      lastSeenAt: Date.now(),
+    });
+    if (!prev && !isTestRun()) {
+      void engine.refreshWorkerHeartbeat();
+    }
+  }
 
   async function loadSettings() {
     try {
@@ -88,6 +136,7 @@ export default async function activate(orca) {
     maxConcurrency: clampConcurrency(cachedSettings.maxConcurrency),
     dataRoot: resolveDataRoot(cachedSettings),
     getRuntime: () => runtimeState,
+    getConnectedViews: () => getConnectedViewsSummary(),
   });
   await engine.init();
 
@@ -177,6 +226,9 @@ export default async function activate(orca) {
   async function refreshRuntime() {
     await loadSettings();
     runtimeState = await detectRuntime(cachedSettings, pluginRoot);
+    if (!isTestRun()) {
+      await engine.refreshWorkerHeartbeat();
+    }
     await updateStatusBar();
     postPanels('runtime.changed', {
       runtime: runtimeState,
@@ -301,12 +353,18 @@ export default async function activate(orca) {
 
   // Panel <-> Worker RPC handlers
   disposables.push(
-    orca.panels.handle('studio.state', async () => {
+    orca.panels.handle('studio.state', async (_input, context) => {
+      touchView(context);
       if (!runtimeState) await refreshRuntime();
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: true });
       return buildSessionState();
     }),
-    orca.panels.handle('runtime.refresh', async () => {
+    orca.panels.handle('panel.heartbeat', async (_input, context) => {
+      touchView(context);
+      return { ok: true, queue: engine.getQueueSummary(), connectedViews: getConnectedViewsSummary() };
+    }),
+    orca.panels.handle('runtime.refresh', async (_input, context) => {
+      touchView(context);
       await refreshRuntime();
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: true });
       return buildSessionState();
@@ -336,7 +394,8 @@ export default async function activate(orca) {
       }
       return buildSessionState();
     }),
-    orca.panels.handle('jobs.list', async input => {
+    orca.panels.handle('jobs.list', async (input, context) => {
+      touchView(context);
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: true });
       return {
         queue: engine.getQueueSummary(),
@@ -434,6 +493,9 @@ export default async function activate(orca) {
 
   // Initial diagnostics
   runtimeState = await detectRuntime(cachedSettings, pluginRoot);
+  if (!isTestRun()) {
+    await engine.refreshWorkerHeartbeat();
+  }
   await updateStatusBar();
   orca.log(
     `UpscaleCanva worker ready (runtime=${runtimeState.status}, root=${runtimeState.runtimeRoot}, concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue)`

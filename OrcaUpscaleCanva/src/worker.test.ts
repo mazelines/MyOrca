@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assert, mockHost, mountWorker, test } from 'orca/testing';
+import { runCli } from './cli.mjs';
 import { UpscaleEngine } from './engine.mjs';
 import { GpuFileLock, GpuSlotPool } from './gpu-lock.mjs';
 import { createStdioMcpHandler } from './mcp-stdio.mjs';
@@ -418,5 +419,141 @@ test('mcp-stdio.mjs responds cleanly over real child-process stdin/stdout with n
   const lines = out.trim().split(/\r?\n/).map(l => JSON.parse(l));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'upscale-canva');
+  assert.match(lines[0].result.instructions, /shared/i);
   assert.ok(lines[1].result.tools.some((t: any) => t.name === 'upscale_image'));
+});
+
+test('worker heartbeat caches runtime and connectedViews so MCP and CLI reuse it instantly without redundant Python diagnostics', async () => {
+  const tempDir = await makeTempDir('orca-uc-fast-cli-');
+  const dataRoot = path.join(tempDir, 'data');
+  const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const srcImg = path.join(tempDir, 'hero.png');
+  const cliOut = path.join(tempDir, 'hero-2x.png');
+  await fs.writeFile(srcImg, TINY_PNG);
+
+  const runtime = {
+    ready: true,
+    status: 'ready',
+    runtimeRoot: tempDir,
+    pythonPath: 'python',
+    modelsDir: path.join(tempDir, 'models'),
+    gpu: 'NVIDIA GeForce RTX 4090',
+    gpuShort: 'RTX 4090',
+  };
+  const runner = createFakeProcessRunner({ delayMs: 25 });
+
+  const workerEngine = new UpscaleEngine({
+    pluginRoot,
+    dataRoot,
+    role: 'worker',
+    maxConcurrency: 4,
+    ownerId: 'fast-worker',
+    getRuntime: () => runtime,
+    getConnectedViews: () => ({ total: 2, editors: 1, panels: 1 }),
+    processRunner: runner,
+    checkDiskSpace: false,
+  });
+
+  const clientEngine = new UpscaleEngine({
+    pluginRoot,
+    dataRoot,
+    role: 'client',
+    ownerId: 'fast-client',
+    getRuntime: () => cachedClientRuntime,
+    processRunner: runner,
+    checkDiskSpace: false,
+  });
+  let cachedClientRuntime: any = null;
+  let refreshCalls = 0;
+
+  try {
+    await workerEngine.init();
+    await workerEngine.startWorkerHeartbeat();
+    workerEngine.startWatching();
+    await clientEngine.init();
+
+    const mcpHandle = createStdioMcpHandler({
+      engine: clientEngine,
+      getRuntime: () => cachedClientRuntime,
+      setRuntime: next => {
+        cachedClientRuntime = next;
+      },
+      refreshRuntime: async () => {
+        refreshCalls++;
+        cachedClientRuntime = runtime;
+        return runtime;
+      },
+      getSettings: async () => ({ defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 4 }),
+      startSetup: async () => ({ ok: true }),
+    });
+
+    const statusRes = (await mcpHandle({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'get_upscale_status', arguments: {} },
+    })) as Record<string, any>;
+
+    assert.equal(refreshCalls, 0);
+    assert.equal(statusRes.result.structuredContent.sharedCanvasMode, 'global-worker-queue');
+    assert.deepEqual(statusRes.result.structuredContent.connectedViews, { total: 2, editors: 1, panels: 1 });
+    assert.equal(statusRes.result.structuredContent.runtime.gpuShort, 'RTX 4090');
+
+    // Run CLI fallback against the exact same live worker queue
+    const cliStdout: string[] = [];
+    const cliEngine = new UpscaleEngine({
+      pluginRoot,
+      dataRoot,
+      role: 'client',
+      ownerId: 'cli-client',
+      getRuntime: () => runtime,
+      processRunner: runner,
+      checkDiskSpace: false,
+    });
+    await cliEngine.init();
+    try {
+      const codeStatus = await runCli(['status', '--json'], {
+        engine: cliEngine,
+        pluginRoot,
+        settings: { defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 4 },
+        stdout: s => cliStdout.push(s),
+        detectRuntime: async () => {
+          throw new Error('should reuse worker cached runtime');
+        },
+      });
+      assert.equal(codeStatus, 0);
+      const parsedStatus = JSON.parse(cliStdout.join('\n'));
+      assert.equal(parsedStatus.sharedCanvasMode, 'global-worker-queue');
+      assert.equal(parsedStatus.connectedViews.editors, 1);
+
+      cliStdout.length = 0;
+      const codeUp = await runCli(['upscale', srcImg, '--output', cliOut, '--caller', 'Codex 봇', '--json'], {
+        engine: cliEngine,
+        pluginRoot,
+        settings: { defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 4 },
+        stdout: s => cliStdout.push(s),
+        detectRuntime: async () => {
+          throw new Error('should reuse worker cached runtime');
+        },
+      });
+      assert.equal(codeUp, 0);
+      const parsedJob = JSON.parse(cliStdout.join('\n'));
+      assert.equal(parsedJob.status, 'completed');
+      assert.equal(parsedJob.results[0].outputPath, cliOut);
+      const outStat = await fs.stat(cliOut);
+      assert.equal(outStat.size, TINY_PNG.length);
+    } finally {
+      await cliEngine.shutdown();
+    }
+
+    // Verify self-describing .upscalecanva template JSON
+    const tplRaw = await fs.readFile(path.join(pluginRoot, 'templates', 'studio.upscalecanva'), 'utf8');
+    const tpl = JSON.parse(tplRaw);
+    assert.equal(tpl.app, 'UpscaleCanva');
+    assert.equal(tpl.mode, 'shared-worker-queue');
+  } finally {
+    await clientEngine.shutdown();
+    await workerEngine.shutdown();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
 });
