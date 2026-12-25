@@ -1014,6 +1014,7 @@ export class UpscaleEngine extends EventEmitter {
 
   _pump() {
     if (!this.accepting) return;
+    if (typeof this.getRuntime === 'function' && !this.getRuntime()) return;
     while (this.activeJobIds.size < this.maxConcurrency) {
       const nextJob = this._pickNextRunnableJob();
       if (!nextJob) break;

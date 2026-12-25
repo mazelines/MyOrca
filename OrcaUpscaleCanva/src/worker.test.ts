@@ -19,7 +19,9 @@ async function makeTempDir(prefix: string) {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-function createFakeProcessRunner(hooks: { onGpuStart?: () => void; onGpuEnd?: () => void; delayMs?: number } = {}) {
+function createFakeProcessRunner(
+  hooks: { onGpuStart?: () => void; onGpuEnd?: () => void; delayMs?: number; waitGate?: () => Promise<void> } = {}
+) {
   return async (_exe: string, args: string[], opts: { onLine?: (line: string, stream: string) => void } = {}) => {
     const joined = args.join(' ');
     if (joined.includes('image_check.py')) {
@@ -33,6 +35,7 @@ function createFakeProcessRunner(hooks: { onGpuStart?: () => void; onGpuEnd?: ()
     if (joined.includes('upscale.py')) {
       hooks.onGpuStart?.();
       try {
+        if (hooks.waitGate) await hooks.waitGate();
         if (hooks.delayMs) await new Promise(r => setTimeout(r, hooks.delayMs));
         const outIdx = args.indexOf('--output');
         const modelIdx = args.indexOf('--model');
@@ -176,11 +179,16 @@ test('plugin worker executes up to maxConcurrency=2 jobs in parallel and finishe
 
   let concurrentGpu = 0;
   let maxConcurrentGpu = 0;
+  let releaseBatch!: () => void;
+  const batchGate = new Promise<void>(resolve => { releaseBatch = resolve; });
   const runner = createFakeProcessRunner({
-    delayMs: 120,
     onGpuStart: () => {
       concurrentGpu++;
       if (concurrentGpu > maxConcurrentGpu) maxConcurrentGpu = concurrentGpu;
+      if (concurrentGpu >= 2) releaseBatch();
+    },
+    waitGate: async () => {
+      if (maxConcurrentGpu < 2) await batchGate;
     },
     onGpuEnd: () => {
       concurrentGpu--;
@@ -295,7 +303,15 @@ test('overflow requests beyond maxConcurrency notify caller exactly once when qu
     gpu: 'NVIDIA GeForce RTX 4090',
     gpuShort: 'RTX 4090',
   };
-  const runner = createFakeProcessRunner({ delayMs: 180 });
+  let startedCount = 0;
+  let releaseFirstTwo!: () => void;
+  const holdFirstTwo = new Promise<void>(resolve => { releaseFirstTwo = resolve; });
+  const runner = createFakeProcessRunner({
+    waitGate: async () => {
+      const idx = ++startedCount;
+      if (idx <= 2) await holdFirstTwo;
+    },
+  });
 
   const workerEngine = new UpscaleEngine({
     pluginRoot,
@@ -335,7 +351,12 @@ test('overflow requests beyond maxConcurrency notify caller exactly once when qu
       refreshRuntime: async () => runtime,
       getSettings: async () => ({ defaultModel: 'RealESRGAN_x2plus', defaultTile: 256, maxConcurrency: 2 }),
       startSetup: async () => ({ ok: true }),
-      notify: msg => mcpNotifications.push(msg),
+      notify: msg => {
+        mcpNotifications.push(msg);
+        if (msg?.method === 'notifications/message' && msg?.params?.data?.stage === 'queued') {
+          releaseFirstTwo();
+        }
+      },
     });
 
     // Fill 2 parallel slots first
@@ -392,6 +413,7 @@ test('overflow requests beyond maxConcurrency notify caller exactly once when qu
     const workerStarted = workerQueueEvents.filter(e => e.jobId === job3.id && e.stage === 'started');
     assert.equal(workerStarted.length, 1);
   } finally {
+    releaseFirstTwo();
     await botClient.shutdown();
     await workerEngine.shutdown();
     await fs.rm(tempDir, { recursive: true, force: true });

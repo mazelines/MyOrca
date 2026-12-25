@@ -67,6 +67,8 @@ export default async function activate(orca) {
   const disposables = [];
   let cachedSettings = {};
   let runtimeState = null;
+  let runtimeRefreshPromise = null;
+  let deactivated = false;
   let setupInProgress = false;
   let setupLogs = [];
   let pointerPath = pointerFilePath();
@@ -186,7 +188,11 @@ export default async function activate(orca) {
       text = 'Upscale 설치 중…';
       tone = 'accent';
       tooltip = 'UpscaleCanva 로컬 CUDA 런타임 설치 진행 중';
-    } else if (!runtimeState?.ready) {
+    } else if (!runtimeState) {
+      text = 'Upscale 확인 중…';
+      tone = 'neutral';
+      tooltip = '로컬 NVIDIA CUDA 런타임을 백그라운드에서 확인하고 있습니다.';
+    } else if (!runtimeState.ready) {
       text = runtimeState?.status === 'needs_setup' ? 'Upscale 설치 필요' : 'Upscale 런타임 오류';
       tone = runtimeState?.status === 'needs_setup' ? 'warning' : 'danger';
       tooltip = runtimeState?.error || 'CUDA 런타임 설정이 필요합니다.';
@@ -224,18 +230,36 @@ export default async function activate(orca) {
   }
 
   async function refreshRuntime() {
-    await loadSettings();
-    runtimeState = await detectRuntime(cachedSettings, pluginRoot);
-    if (!isTestRun()) {
-      await engine.refreshWorkerHeartbeat();
-    }
-    await updateStatusBar();
-    postPanels('runtime.changed', {
-      runtime: runtimeState,
-      mcp: getMcpStatus(),
-      setup: { running: setupInProgress, logs: setupLogs.slice(-80) },
-    });
-    return runtimeState;
+    if (runtimeRefreshPromise) return runtimeRefreshPromise;
+    runtimeRefreshPromise = (async () => {
+      try {
+        await loadSettings();
+        const detected = await detectRuntime(cachedSettings, pluginRoot);
+        if (deactivated) return detected;
+        runtimeState = detected;
+        if (!isTestRun()) {
+          await engine.refreshWorkerHeartbeat();
+        }
+        await updateStatusBar();
+        postPanels('runtime.changed', {
+          runtime: runtimeState,
+          mcp: getMcpStatus(),
+          setup: { running: setupInProgress, logs: setupLogs.slice(-80) },
+        });
+        if (runtimeState?.ready) {
+          await engine.syncFromDisk({ recoverOrphans: true, emitEvents: true, triggerPump: true }).catch(() => {});
+        }
+        return runtimeState;
+      } finally {
+        runtimeRefreshPromise = null;
+      }
+    })();
+    return runtimeRefreshPromise;
+  }
+
+  async function ensureRuntime() {
+    if (runtimeState) return runtimeState;
+    return refreshRuntime();
   }
 
   async function startSetup({ repair = false } = {}) {
@@ -357,7 +381,7 @@ export default async function activate(orca) {
   disposables.push(
     orca.panels.handle('studio.state', async (_input, context) => {
       touchView(context);
-      if (!runtimeState) await refreshRuntime();
+      await ensureRuntime();
       await engine.syncFromDisk({ recoverOrphans: true, emitEvents: false, triggerPump: true });
       return buildSessionState();
     }),
@@ -413,6 +437,7 @@ export default async function activate(orca) {
     orca.panels.handle('jobs.delete', async input => engine.deleteJob(input?.jobId)),
     orca.panels.handle('jobs.clearCompleted', async () => engine.clearCompletedJobs()),
     orca.panels.handle('jobs.enqueuePath', async input => {
+      await ensureRuntime();
       const job = await engine.enqueueFilePath({
         inputPath: input?.inputPath,
         outputPath: input?.outputPath || null,
@@ -425,7 +450,10 @@ export default async function activate(orca) {
     }),
     orca.panels.handle('upload.begin', async input => engine.beginUpload(input || {})),
     orca.panels.handle('upload.chunk', async input => engine.appendUploadChunk(input || {})),
-    orca.panels.handle('upload.commit', async input => engine.commitUpload(input || {})),
+    orca.panels.handle('upload.commit', async input => {
+      await ensureRuntime();
+      return engine.commitUpload(input || {});
+    }),
     orca.panels.handle('upload.abort', async input => engine.abortUpload(input || {})),
     orca.panels.handle('image.info', async input => engine.getImageInfo(input || {})),
     orca.panels.handle('image.chunk', async input => engine.readImageChunk(input || {}))
@@ -452,6 +480,7 @@ export default async function activate(orca) {
       if (!inputPath) {
         return '사용법: upscale-canva.upscale 에 { "inputPath": "C:\\\\path\\\\image.png" } 인자를 전달하거나, 세션/봇에서 upscale-canva MCP의 upscale_image 도구를 호출하세요.';
       }
+      await ensureRuntime();
       const queued = await engine.enqueueFilePath({
         inputPath,
         outputPath: args?.outputPath || null,
@@ -493,17 +522,28 @@ export default async function activate(orca) {
     })
   );
 
-  // Initial diagnostics
-  runtimeState = await detectRuntime(cachedSettings, pluginRoot);
-  if (!isTestRun()) {
-    await engine.refreshWorkerHeartbeat();
-  }
+  // Return immediately from activate() so cold PyTorch/CUDA import (>10s) never hits Orca's 10s worker startup timeout.
   await updateStatusBar();
   orca.log(
-    `UpscaleCanva worker ready (runtime=${runtimeState.status}, root=${runtimeState.runtimeRoot}, concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue)`
+    `UpscaleCanva worker started (concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue); probing CUDA runtime in background`
   );
 
+  if (!isTestRun()) {
+    void refreshRuntime()
+      .then(rt => {
+        if (deactivated || !rt) return;
+        orca.log(
+          `UpscaleCanva worker ready (runtime=${rt.status}, root=${rt.runtimeRoot}, concurrency=${engine.maxConcurrency}, mcp=stdio-worker-queue)`
+        );
+      })
+      .catch(err => {
+        if (deactivated) return;
+        orca.log(`UpscaleCanva runtime probe error: ${err instanceof Error ? err.message : String(err)}`);
+      });
+  }
+
   activeCleanup = async () => {
+    deactivated = true;
     for (const d of disposables) {
       try { d?.dispose?.(); } catch { /* ignore */ }
     }

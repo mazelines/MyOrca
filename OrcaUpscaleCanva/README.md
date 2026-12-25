@@ -1,4 +1,4 @@
-# UpscaleCanva — Orca IDE Plugin (`v0.6.1`)
+# UpscaleCanva — Orca IDE Plugin (`v0.6.2`)
 
 > **플러그인 키**: `jplee.upscale-canva` · **실행 모드**: `trusted-worker` · **최소 Orca**: `>= 1.4.291` · **네트워크 포트**: `0개 (무포트)`
 
