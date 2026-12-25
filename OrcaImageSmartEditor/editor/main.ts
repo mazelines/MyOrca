@@ -62,7 +62,6 @@ function refresh() {
   element('colors').hidden = cutting || stack
   view.tool = original || comparing || cutting ? 'pan' : tool
   enablePen(!!source && ['brush','erase'].includes(view.tool))
-  element('tipCursor').hidden = true
   for (const item of toolButtons) {
     item.disabled = !source
     item.setAttribute('aria-pressed', String(item.dataset.tool === view.tool))

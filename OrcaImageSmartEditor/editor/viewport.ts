@@ -7,6 +7,7 @@ export const button = (id: string) => element<HTMLButtonElement>(id)
 export const input = (id: string) => element<HTMLInputElement>(id)
 const stage = element('stage')
 const picture = element('picture')
+const tip = element('tipCursor')
 const box = element('selection')
 const preview = element<HTMLCanvasElement>('preview')
 const before = element<HTMLCanvasElement>('before')
@@ -19,6 +20,7 @@ export class Viewport {
   tool = 'pan'
   interact?: (start: Sample) => ((p: Sample, done: boolean) => void) | void
   private space = false
+  private pointer?: { clientX: number, clientY: number }
   private scale = 1
   private zoom = 0 // zero follows panel size
   private pan = { x: 0, y: 0 }
@@ -34,12 +36,15 @@ export class Viewport {
     new ResizeObserver(() => this.layout()).observe(stage)
     document.addEventListener('keydown', e => {
       if (e.code === 'Space' && !(e.target as Element).closest('input,textarea,select,button,dialog')) {
-        this.space = true
+        this.setSpace(true)
         e.preventDefault()
       }
     })
-    document.addEventListener('keyup', e => { if (e.code === 'Space') this.space = false })
-    window.addEventListener('blur', () => { this.space = false })
+    document.addEventListener('keyup', e => {
+      if (e.code === 'Space') this.setSpace(false)
+    })
+    window.addEventListener('blur', () => this.setSpace(false))
+    input('diameter').addEventListener('input', () => this.updateTip())
     split.onpointerdown = e => {
       if (e.button !== 0) return
       split.setPointerCapture(e.pointerId)
@@ -81,23 +86,17 @@ export class Viewport {
       e.preventDefault()
       this.magnify(this.scale * (e.deltaY < 0 ? 1.12 : 1 / 1.12), e)
     }
+    picture.onpointerenter = e => this.updateTip(e)
     picture.onpointerdown = e => this.begin(e)
     picture.onpointermove = e => {
-      const cursor = element('tipCursor')
-      cursor.hidden = this.space || !['brush','erase'].includes(this.tool)
-      if (!cursor.hidden) {
-        const r = picture.getBoundingClientRect()
-        const diameter = Math.max(2, input('diameter').valueAsNumber * this.scale)
-        Object.assign(cursor.style, { left: e.clientX-r.left+'px', top: e.clientY-r.top+'px',
-          width: diameter+'px', height: diameter+'px' })
-      }
+      this.updateTip(e)
       if (picture.hasPointerCapture(e.pointerId)) {
         const samples = ['brush','erase'].includes(this.tool) ? e.getCoalescedEvents?.() : undefined
         if (samples?.length) for (const sample of samples) this.drag?.(sample, false)
         else this.drag?.(e, false)
       }
     }
-    picture.onpointerleave = () => { element('tipCursor').hidden = true }
+    picture.onpointerleave = () => { this.pointer = undefined; tip.hidden = true }
     picture.onpointercancel = e => { this.drag?.(e, true); this.drag = undefined }
     picture.onpointerup = e => {
       if (!picture.hasPointerCapture(e.pointerId)) return
@@ -116,6 +115,24 @@ export class Viewport {
       const dy = e.key === 'ArrowUp' ? -n : e.key === 'ArrowDown' ? n : 0
       this.onCrop(move(this.crop, dx, dy, this.size), true)
     }
+  }
+
+  private setSpace(pressed: boolean) {
+    if (this.space === pressed) return
+    this.space = pressed
+    this.layout()
+  }
+
+  private updateTip(event?: PointerEvent) {
+    if (event) this.pointer = { clientX: event.clientX, clientY: event.clientY }
+    tip.hidden = !this.pointer || this.space || !!this.crop || !['brush','erase'].includes(this.tool)
+    if (!this.pointer || tip.hidden) return
+    const r = picture.getBoundingClientRect()
+    const diameter = Math.max(2, input('diameter').valueAsNumber * this.scale)
+    Object.assign(tip.style, {
+      left: this.pointer.clientX - r.left + 'px', top: this.pointer.clientY - r.top + 'px',
+      width: diameter + 'px', height: diameter + 'px'
+    })
   }
 
   // Move only the CSS clipping boundary while dragging. Neither bitmap changes.
@@ -208,9 +225,11 @@ export class Viewport {
     Object.assign(picture.style, {
       width: width + 'px', height: height + 'px',
       left: (sw - width) / 2 + this.pan.x + 'px', top: (sh - height) / 2 + this.pan.y + 'px',
-      cursor: this.crop ? 'crosshair' : this.tool === 'pan' ? (mx || my ? 'grab' : 'default') :
+      cursor: this.crop ? 'crosshair' : this.tool === 'brush' ? (this.space ? 'grab' : 'none') :
+        this.tool === 'pan' ? (mx || my ? 'grab' : 'default') :
         this.tool === 'zoom' ? 'zoom-in' : this.tool === 'move' ? 'move' : this.tool === 'text' ? 'text' : 'crosshair'
     })
+    this.updateTip()
     if (!comparison.hidden) {
       Object.assign(comparison.style, {
         left: Math.max(0, (sw - width) / 2) + 'px', top: Math.max(0, (sh - height) / 2) + 'px',

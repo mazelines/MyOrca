@@ -11,7 +11,7 @@
 | 디렉터리 | 플러그인 키 | 버전 | 설명 |
 |---|---|---|---|
 | [`OrcaUpscaleCanva`](./OrcaUpscaleCanva) | `jplee.upscale-canva` | `0.6.0` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 업스케일러 (탭 바 `+` 새 탭 작업실 + 사이드바 UI + 무포트 stdio MCP + CLI 폴백 + 병렬 GPU 리미트 1~8) |
-| [`OrcaImageSmartEditor`](./OrcaImageSmartEditor) | `jplee.image-smart-editor` | `0.1.0` | 이미지·경로 붙여넣기, 색 보정, 자르기, 레이어와 펜 작업, 원본 비교, 저장, UpscaleCanva 전송 |
+| [`OrcaImageSmartEditor`](./OrcaImageSmartEditor) | `jplee.image-smart-editor` | `0.1.1` | 이미지·경로 붙여넣기, 색 보정, 자르기, 레이어와 펜 작업, 원본 비교, 저장, UpscaleCanva 전송 |
 
 > 각 플러그인의 상세 사용법과 봇/세션 연동 가이드는 개별 폴더의 `README.md`를 참고하세요.
 > - [UpscaleCanva 상세 설치·사용 가이드 →](./OrcaUpscaleCanva/README.md)
