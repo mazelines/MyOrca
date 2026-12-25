@@ -5,13 +5,14 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
+import { cutoutOptions, removeBackground } from './cutout.mjs'
 
 const run = promisify(execFile)
 const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
 const pointerPath = path.join(local, 'OrcaUpscaleCanva', 'plugin-pointer.json')
 const script = fileURLToPath(new URL('./color.py', import.meta.url))
 const block = 384 * 1024
-const max = { cuda: 64000000 * 4, upscale: 32 * 1024 * 1024 }
+const max = { cuda: 64000000 * 4, upscale: 32 * 1024 * 1024, local: 64 * 1024 * 1024, higgsfield: 64 * 1024 * 1024 }
 
 async function pointer() {
   try { return JSON.parse(await fs.readFile(pointerPath, 'utf8')) } catch { return {} }
@@ -82,6 +83,7 @@ export async function sendToUpscale(bytes, signal) {
 
 // A transfer belongs to the originating editor frame, and expires on abandonment.
 export function attachTransfers(orca) {
+  orca.panels.handle('cutout.options', (_, { signal }) => cutoutOptions(signal))
   const sessions = new Map()
   function clear(id) {
     clearTimeout(sessions.get(id)?.timer)
@@ -113,6 +115,12 @@ export function attachTransfers(orca) {
     const bytes = Buffer.concat(s.chunks)
     s.chunks = []
     if (s.kind === 'upscale') return sendToUpscale(bytes, signal)
+    if (s.kind === 'local' || s.kind === 'higgsfield') {
+      const result = await removeBackground(bytes, s.kind, signal)
+      signal.throwIfAborted()
+      keep(panel.id, { bytes: result })
+      return { size: result.length }
+    }
     const result = await cudaColor(bytes, input.color, signal)
     keep(panel.id, result)
     return { device: result.device }

@@ -21,6 +21,7 @@
     <b class="divider"></b>
     <button id="originalView" title="전체 원본 보기" aria-label="전체 원본 보기" aria-pressed="false" disabled><i data-icon="eye"></i><span>원본 보기</span></button>
     <button id="compare" title="결과 비교 (왼쪽 원본, 오른쪽 작업본)" aria-label="결과 비교" aria-pressed="false" disabled><i data-icon="compare"></i><span>결과 비교</span></button>
+    <button id="cutout" title="배경 제거 · Higgsfield 또는 이 PC" aria-label="배경 제거" disabled><i data-icon="cutout"></i><span>배경 제거</span></button>
     <button id="upscale" title="현재 작업본을 UpscaleCanva로 보내기" aria-label="UpscaleCanva로 보내기" disabled><i data-icon="send"></i><span>UpscaleCanva</span></button>
     <button id="copy" title="결과 이미지 복사" aria-label="결과 이미지 복사" disabled><i data-icon="copy"></i><span>복사</span></button>
     <div class="save">
@@ -309,6 +310,28 @@
       <small id="processor" role="status"></small>
     </aside>
   </main>
+  <dialog id="cutoutBox" aria-labelledby="cutoutTitle">
+    <h2 id="cutoutTitle"><i data-icon="cutout"></i>배경 제거</h2>
+    <label>대상<select id="cutoutTarget">
+      <option value="merged">보이는 레이어 합치기</option>
+      <option value="selected">선택한 레이어만</option>
+    </select></label>
+    <p id="cutoutHint"></p>
+    <div class="cutoutChoice">
+      <strong>Higgsfield CLI</strong><span id="cutoutQuote"></span>
+      <p id="cutoutCloudInfo"></p>
+      <button id="cloudRun" class="outline" disabled>Higgsfield에 전송</button>
+    </div>
+    <div class="cutoutChoice">
+      <strong>이 PC에서 처리</strong><span>무료</span>
+      <p id="cutoutLocalInfo">BiRefNet으로 처리합니다. 이미지는 이 PC에만 남습니다.</p>
+      <button id="localRun" class="outline" disabled>로컬에서 배경 제거</button>
+    </div>
+    <div class="actions">
+      <p role="status" id="cutoutStatus"></p>
+      <button id="cutoutCancel" autofocus>취소</button>
+    </div>
+  </dialog>
   <dialog id="pathBox">
     <form method="dialog">
       <h2>파일 경로로 열기</h2>

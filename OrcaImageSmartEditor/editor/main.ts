@@ -9,6 +9,7 @@ import { upscale } from './transfer'
 import { bindOpen, discardPrepared, exportImage, format, notify } from './files'
 import { Viewport, button, element, input } from './viewport'
 import { bindTones } from './tonePanel'
+import { cutoutDialog } from './cutout'
 
 let source: Source | undefined
 let edit = initial({ w: 1, h: 1 })
@@ -82,7 +83,7 @@ function refresh() {
   button('compare').disabled = button('originalView').disabled = !source
   button('undo').disabled = !history.canUndo
   button('redo').disabled = !history.canRedo
-  button('save').disabled = button('copy').disabled = button('upscale').disabled = !source || exporting
+  button('cutout').disabled = button('save').disabled = button('copy').disabled = button('upscale').disabled = !source || exporting
   for (const id of ['colors', 'cut', 'stack', 'layerDock']) element<HTMLFieldSetElement>(id).disabled = !source
   if (!source) return
   active = layer().id
@@ -275,6 +276,26 @@ async function output(copy: boolean) {
 button('save').onclick = () => void output(false)
 button('copy').onclick = () => void output(true)
 input('cuda').onchange = discardPrepared
+button('cutout').onclick = async () => {
+  if (!source || exporting) return
+  const snapshot = edit, image = source
+  exporting = true
+  refresh()
+  try {
+    const next = await cutoutDialog(image, snapshot, layer(), nextId)
+    if (!next || source !== image || edit !== snapshot) return
+    active = nextId++
+    original = comparing = cutting = stack = false
+    tool = 'pan'
+    mask = undefined
+    if (format() === 'jpeg') element<HTMLSelectElement>('format').value = 'png'
+    commit(next)
+    notify('배경 제거 레이어를 추가했습니다. PNG 또는 WebP로 저장하면 투명도가 유지됩니다.')
+  } finally {
+    exporting = false
+    refresh()
+  }
+}
 button('upscale').onclick = async () => {
   if (!source || exporting) return
   if (edit.crop.w * edit.crop.h > 16000000) return notify('UpscaleCanva 전송 한도는 1,600만 화소입니다.')

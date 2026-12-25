@@ -39,6 +39,28 @@ Orca 데스크톱에서 **탭 바의 + → ImageSmartEditor 작업실**을 선�
 
 **채널 초기화**는 현재 도구에서 선택한 채널만 되돌립니다. **레벨 초기화**와 **곡선 초기화**는 해당 도구의 모든 채널을 되돌립니다. 드래그 한 번은 Ctrl+Z 한 번으로 취소할 수 있습니다.
 
+## 배경을 투명하게 만들기
+
+1. 이미지를 열고 상단 **배경 제거**를 누릅니다. 창을 열면 이미지 전송 없이 이 PC에 로그인한 Higgsfield CLI의 크레딧 견적을 조회합니다.
+2. **보이는 레이어 합치기** 또는 **선택한 레이어**를 고릅니다. 현재 자르기 범위와 색 보정을 적용한 PNG 한 장을 사용합니다. 선택 도구의 점선은 처리 범위에 영향을 주지 않습니다.
+3. 다음 중 사용할 방법을 누릅니다.
+   - **Higgsfield에 전송**은 [Higgsfield CLI](https://github.com/higgsfield-ai/cli)의 `image_background_remover` 견적이 0크레딧일 때만 활성화됩니다. 버튼을 누르면 견적을 다시 확인하고 PNG를 Higgsfield에 업로드합니다. 업로드한 이미지의 견적도 0크레딧일 때만 작업을 요청합니다. [웹 배경 제거기](https://higgsfield.ai/apps/image-background-remover)와 CLI의 비용 조건은 다를 수 있습니다. 이미 전송한 파일이나 작업은 취소해도 서비스에 남을 수 있습니다.
+   - **로컬에서 배경 제거**는 [BiRefNet V2 Lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K)와 ONNX Runtime을 사용합니다. 이미지 업로드와 크레딧 사용이 없습니다. 1024×1024 크기로 피사체를 검출하고 원래 해상도에서 기존 알파와 결합합니다.
+4. 성공하면 대상 레이어를 숨기고 **배경 제거** 레이어를 추가합니다. 선택한 레이어만 처리했을 때 그 아래의 레이어가 보이면 눈 아이콘으로 숨기세요. **Ctrl+Z**로 이전 레이어 구성을 복구합니다.
+5. **PNG** 또는 **WebP**로 저장합니다. JPG를 선택한 상태에서 배경 제거에 성공하면 저장 형식이 PNG로 바뀝니다.
+
+### 배경 제거 설정
+
+Higgsfield를 쓰려면 Windows 터미널에서 `npm install -g @higgsfield/cli`로 설치하고 `higgsfield auth login`으로 로그인합니다. 플러그인은 CLI 로그인 세션을 사용하며 인증 키를 따로 저장하지 않습니다. 견적이 유료이거나 확인되지 않으면 전송 버튼이 비활성화됩니다.
+
+로컬 처리를 사용할 PC에서는 [uv](https://docs.astral.sh/uv/) 설치 후 저장소 루트의 PowerShell에서 아래 명령을 한 번 실행합니다.
+
+```powershell
+.\OrcaImageSmartEditor\src\setup-cutout.ps1
+```
+
+설치 스크립트는 `%LOCALAPPDATA%\OrcaImageSmartEditor`에 전용 Python 3.12 환경과 약 42 MB의 ONNX 가중치를 준비하고 파일 해시를 검증합니다. UpscaleCanva 환경과 별개입니다. 편집기는 패키지나 모델을 자동으로 설치하지 않습니다.
+
 ## 도구와 레이어
 
 왼쪽 세로 도구 모음에서 도구를 고르면 **속성**에 조절 항목이 나옵니다. 컬러 써클의 바깥 고리에서 색상을 고르고 안쪽 사각형에서 채도와 명도를 고릅니다. [CLIP STUDIO PAINT의 팔레트 구성](https://help.clip-studio.com/en-us/manual_en/690_interface/Palettes.htm)을 참고해 중앙 캔버스의 양쪽에 도구와 레이어를 배치했습니다.
@@ -92,7 +114,7 @@ orca plugin install .\OrcaImageSmartEditor --json
 
 Orca가 안내하는 실행 권한과 경로를 확인하고 출력된 승인 명령을 사용합니다. 로컬 설치 키는 `local.image-smart-editor`입니다. 카탈로그에 게시한 버전은 `orca plugin install jplee.image-smart-editor --json`으로 설치합니다.
 
-별도 HTTP 서버, 수신 포트, Python 패키지 자동 설치가 없습니다. 경로 읽기, WinTab, CUDA, UpscaleCanva 연결에 사용자 권한의 로컬 워커를 사용합니다. CUDA는 UpscaleCanva 설정의 런타임 또는 `%LOCALAPPDATA%\OrcaUpscaleCanva`, `%USERPROFILE%\Upscaler`, `D:\MazeLineGit\Upscaler` 아래의 `.venv\Scripts\python.exe`와 CUDA용 PyTorch를 사용합니다. 드라이버 입력은 이 Python 환경이 없으면 시스템 Python을 찾습니다. 일반 이미지 편집에는 GPU와 UpscaleCanva가 필요하지 않습니다.
+별도 HTTP 서버, 수신 포트, Python 패키지 자동 설치가 없습니다. 경로 읽기, WinTab, CUDA, 배경 제거, UpscaleCanva 연결에 사용자 권한의 로컬 워커를 사용합니다. CUDA는 UpscaleCanva 설정의 런타임 또는 `%LOCALAPPDATA%\OrcaUpscaleCanva`, `%USERPROFILE%\Upscaler`, `D:\MazeLineGit\Upscaler` 아래의 `.venv\Scripts\python.exe`와 CUDA용 PyTorch를 사용합니다. 드라이버 입력은 이 Python 환경이 없으면 시스템 Python을 찾습니다. 일반 이미지 편집에는 GPU와 UpscaleCanva가 필요하지 않습니다.
 
 개발할 때는 설치본과 개발 폴더를 중복 등록하지 마세요.
 

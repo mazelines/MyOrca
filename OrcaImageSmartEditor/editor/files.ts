@@ -33,7 +33,7 @@ export function bindOpen(isDirty: () => boolean, load: (source: Source, insert: 
   const error = element('pathError')
 
   async function open(item: File | HTMLImageElement | string, insert = !element('stack').hidden) {
-    if (busy || replace.open) return
+    if (busy || replace.open || element<HTMLDialogElement>('cutoutBox').open) return
     busy = true
     try {
       error.hidden = true

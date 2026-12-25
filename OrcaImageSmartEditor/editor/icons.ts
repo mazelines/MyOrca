@@ -1,4 +1,5 @@
 const icons: Record<string, string> = {
+  cutout: 'M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m13-5v4a1 1 0 0 1-1 1h-4M15 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM6 18c0-6 12-6 12 0Z',
   levels: 'M2 20h20M4 17v-4m4 4V7m4 10V3m4 14V9m4 8v-6',
   curves: 'M3 3v18h18M4 17C17 17 7 6 21 5',
   send: 'M3 4l18 8-18 8 3-8-3-8ZM6 12h15',

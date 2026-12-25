@@ -177,7 +177,19 @@ dialog::backdrop { background: #0605119c }
 dialog .actions { margin-top: 22px; justify-content: flex-end }
 dialog h2 { margin-bottom: 12px; font-size: 16px }
 dialog input[type=text] { height: 37px; padding: 0 10px; text-align: left }
+#cutoutBox { width: min(390px,94vw); padding: 18px; border-radius: 9px }
+#cutoutBox label { display: flex; align-items: center; gap: 14px }
+#cutoutTarget { flex: 1; min-width: 0; background: var(--bg); border-color: var(--track) }
+#cutoutBox p { margin: 7px 0 10px; line-height: 1.65 }
+.cutoutChoice { padding: 13px 0; border-top: 1px solid var(--edge) }
+.cutoutChoice span { float: right; color: var(--active); font-weight: 600 }
+.cutoutChoice button { width: 100% }
+#cutoutBox .actions { align-items: center; margin: 0; border-top: 1px solid var(--edge); padding-top: 9px }
+#cutoutBox #cutoutStatus { flex: 1; margin: 0; color: var(--active); overflow-wrap: anywhere }
 #pathError { color: var(--active); margin-top: 10px }
+@media (max-width: 1210px) {
+  header #upscale span { display: none }
+}
 @media (max-width: 1130px) {
   header { padding: 0 10px; gap: 1px }
   header button span { display: none }
@@ -397,4 +409,5 @@ h1 { font-size: clamp(17px, 1.7vw, 24px) }
 @media (max-width: 475px) {
   #open i, #save i, #leftToggle { display: none }
   .save select { max-width: 62px }
+  header { overflow-x: auto; scrollbar-width: thin }
 }
