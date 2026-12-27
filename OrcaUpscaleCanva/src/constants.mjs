@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PLUGIN_VERSION = '0.6.3';
+export const PLUGIN_VERSION = '0.7.0';
 export const MODEL_NAMES = ['RealESRGAN_x2plus', 'RealESRGAN_x4plus_anime_6B'];
 export const VALID_MODELS = [...MODEL_NAMES, 'both'];
 export const TILES = [32, 64, 128, 256, 512];

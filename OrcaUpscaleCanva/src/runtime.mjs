@@ -23,7 +23,7 @@ export function hasRuntimeFiles(dir) {
   return REQUIRED_MODEL_FILES.every(file => fs.existsSync(path.join(dir, 'models', file)));
 }
 
-export function candidateRuntimeRoots(explicitRoot, pluginRoot) {
+export function candidateRuntimeRoots(explicitRoot) {
   const candidates = [];
   const add = (dir, source) => {
     if (!dir) return;
@@ -40,20 +40,6 @@ export function candidateRuntimeRoots(explicitRoot, pluginRoot) {
     add(process.env.ORCA_UPSCALE_RUNTIME_ROOT, 'env');
   }
   add(defaultBaseDir(), 'managed');
-  // Auto-detect common sibling or existing Upscaler / UpscaleCanva folders on this PC
-  const pluginParent = path.dirname(pluginRoot);
-  const repoParent = path.dirname(pluginParent);
-  for (const base of [pluginParent, repoParent]) {
-    add(path.join(base, 'Upscaler'), 'auto-detected');
-    add(path.join(base, 'UpscaleCanva'), 'auto-detected');
-  }
-  const home = os.homedir();
-  add(path.join(home, 'UpscaleCanva'), 'auto-detected');
-  add(path.join(home, 'Upscaler'), 'auto-detected');
-  if (process.platform === 'win32') {
-    add('D:\\MazeLineGit\\Upscaler', 'auto-detected');
-    add('C:\\UpscaleCanva', 'auto-detected');
-  }
   return candidates;
 }
 
@@ -112,7 +98,7 @@ export function runProcess(executable, args, options = {}) {
 export async function detectRuntime(settings, pluginRoot, options = {}) {
   const dataRoot = resolveDataRoot(settings);
   const explicitRoot = settings?.runtimeRoot ? String(settings.runtimeRoot).trim() : '';
-  const candidates = candidateRuntimeRoots(explicitRoot, pluginRoot);
+  const candidates = candidateRuntimeRoots(explicitRoot);
   const runner = options.processRunner || runProcess;
 
   let chosen = candidates.find(c => hasRuntimeFiles(c.dir));
@@ -143,8 +129,8 @@ export async function detectRuntime(settings, pluginRoot, options = {}) {
       cudaRuntime: null,
       missingModels,
       error: explicitRoot
-        ? `지정한 런타임 경로(${runtimeRoot})에서 Python .venv를 찾지 못했습니다.`
-        : '로컬 CUDA AI 런타임이 아직 설치되지 않았습니다. 아래 자동 설치 버튼으로 설치하거나 설정에서 기존 Upscaler 경로를 지정해 주세요.',
+        ? `지정한 런타임 경로(${runtimeRoot})에 Python .venv가 없습니다. 아래 자동 설치 버튼으로 이 폴더에 런타임을 설치하거나 경로를 비워 기본 경로를 사용해 주세요.`
+        : 'UpscaleCanva 전용 로컬 CUDA AI 런타임이 아직 설치되지 않았습니다. 아래 "로컬 AI 런타임 자동 설치" 버튼을 누르면 이 PC에 자동으로 구성됩니다.',
     };
   }
 

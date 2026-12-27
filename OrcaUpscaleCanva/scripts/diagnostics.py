@@ -23,10 +23,10 @@ def main() -> int:
                 "NVIDIA CUDA를 사용할 수 없습니다. 그래픽 드라이버를 설치하거나 업데이트한 뒤 다시 시도해 주세요."
             )
         with torch.inference_mode():
-            layer = torch.nn.Conv2d(3, 3, 3, padding=1).cuda()
-            out = layer(torch.zeros(1, 3, 8, 8, device="cuda"))
+            probe = torch.ones((4, 4), dtype=torch.float32, device="cuda")
+            out = (probe * 2.0).sum()
             torch.cuda.synchronize()
-            assert out.is_cuda and out.shape == (1, 3, 8, 8)
+            assert out.is_cuda and abs(float(out.item()) - 32.0) < 1e-4
         missing_models = [name for name in REQUIRED_MODELS if not (args.models_dir / name).is_file()]
         report = {
             "ready": len(missing_models) == 0,

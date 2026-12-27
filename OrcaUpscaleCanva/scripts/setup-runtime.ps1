@@ -54,11 +54,13 @@ function Get-VerifiedFile([string]$Url, [string]$RelPath, [string]$Sha256) {
             $client = New-Object Net.WebClient
             try { $client.DownloadFile($Url, $partial) } finally { $client.Dispose() }
             if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
+                Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
                 throw "SHA256 verification failed for $Url"
             }
             Move-Item -LiteralPath $partial -Destination $dest -Force
             return $dest
         } catch {
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
             if ($attempt -eq 3) { throw }
             Start-Sleep -Seconds 2
         }

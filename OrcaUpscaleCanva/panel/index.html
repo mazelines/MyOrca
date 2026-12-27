@@ -49,15 +49,15 @@
         </div>
         <p id="runtime-message" class="runtime-message"></p>
         <div class="runtime-path-row">
-          <input id="runtime-root-input" type="text" placeholder="기존 Upscaler 폴더 경로 (예: D:\MazeLineGit\Upscaler)" aria-label="기존 런타임 폴더 경로">
-          <button id="runtime-apply-root" type="button" class="secondary-btn">경로 연결</button>
+          <input id="runtime-root-input" type="text" placeholder="런타임 설치 폴더 (기본: %LOCALAPPDATA%\OrcaUpscaleCanva)" aria-label="런타임 설치 폴더 경로">
+          <button id="runtime-apply-root" type="button" class="secondary-btn">설치 경로 적용</button>
         </div>
         <div class="runtime-actions">
           <button id="runtime-setup-btn" type="button" class="primary compact">
             <span>로컬 AI 런타임 자동 설치</span>
             <span aria-hidden="true">↓</span>
           </button>
-          <span class="runtime-hint">Windows x64 + NVIDIA GPU · Python 3.10 · CUDA PyTorch · Real-ESRGAN 모델 자동 구성</span>
+          <span class="runtime-hint">플러그인 자체 관리 · Windows x64 + NVIDIA GPU · Python 3.10 · CUDA PyTorch · Real-ESRGAN 모델 자동 구성</span>
         </div>
         <pre id="setup-log" class="setup-log" hidden></pre>
       </section>

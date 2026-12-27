@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "upscale-canva",
   "name": "UpscaleCanva",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 포트 없이 병렬 GPU 처리 한도(1~8)와 초과분 큐 대기/처리 전환 회신·온디맨드 stdio MCP를 지원합니다.",
   "author": {
     "name": "MazeLine",
@@ -104,11 +104,11 @@
     "settings": [
       {
         "key": "runtimeRoot",
-        "title": "런타임 폴더 경로 (선택)",
-        "description": "Python .venv와 Real-ESRGAN 모델이 위치한 폴더입니다. 비워두면 기존 Upscaler 설치 또는 %LOCALAPPDATA%\\OrcaUpscaleCanva를 자동 탐지합니다.",
+        "title": "런타임 설치 폴더 경로 (선택)",
+        "description": "UpscaleCanva가 직접 관리하는 Python .venv와 Real-ESRGAN 모델 폴더입니다. 비워두면 기본 경로(%LOCALAPPDATA%\\OrcaUpscaleCanva)에 자동 설치·관리합니다.",
         "type": "string",
         "default": "",
-        "placeholder": "예: D:\\MazeLineGit\\Upscaler"
+        "placeholder": "%LOCALAPPDATA%\\OrcaUpscaleCanva"
       },
       {
         "key": "dataRoot",

@@ -790,7 +790,7 @@ $('runtime-apply-root').addEventListener('click', async () => {
   try {
     const state = await workerRequest('runtime.setRoot', { runtimeRoot });
     applyStudioState(state);
-    toast(state.runtime?.ready ? '지정한 런타임에 연결했습니다.' : '경로를 저장했습니다. 상태를 확인해 주세요.');
+    toast(state.runtime?.ready ? '런타임 경로가 준비되었습니다.' : '설치 경로를 저장했습니다. 자동 설치를 눌러 구성해 주세요.');
   } catch (err) {
     toast(err.message);
   }
@@ -798,7 +798,8 @@ $('runtime-apply-root').addEventListener('click', async () => {
 $('runtime-setup-btn').addEventListener('click', async () => {
   if (setupRunning) return;
   try {
-    const res = await workerRequest('runtime.setup', { repair: false });
+    const repair = runtimeInfo?.status === 'error';
+    const res = await workerRequest('runtime.setup', { repair });
     setupRunning = true;
     $('setup-log').hidden = false;
     $('setup-log').textContent = res.message || '설치를 시작했습니다…';

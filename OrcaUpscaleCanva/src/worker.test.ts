@@ -8,6 +8,7 @@ import { CHUNK_RAW_BYTES } from './constants.mjs';
 import { UpscaleEngine } from './engine.mjs';
 import { GpuFileLock, GpuSlotPool } from './gpu-lock.mjs';
 import { createStdioMcpHandler } from './mcp-stdio.mjs';
+import { candidateRuntimeRoots } from './runtime.mjs';
 import * as workerMain from './worker.mjs';
 
 const TINY_PNG = Buffer.from(
@@ -655,5 +656,21 @@ test('chunked upload and image download keep every RPC message well under 256 Ki
   } finally {
     await engine.shutdown();
     await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runtime discovery is strictly self-contained with zero hardcoded legacy dev paths', () => {
+  const prevEnv = process.env.ORCA_UPSCALE_RUNTIME_ROOT;
+  delete process.env.ORCA_UPSCALE_RUNTIME_ROOT;
+  try {
+    const roots = candidateRuntimeRoots('');
+    assert.equal(roots.length, 1);
+    assert.equal(roots[0].source, 'managed');
+    assert.equal(
+      roots.some(r => /MazeLineGit[\\/]+Upscaler|[\\/]+Upscaler$/i.test(r.dir)),
+      false
+    );
+  } finally {
+    if (prevEnv !== undefined) process.env.ORCA_UPSCALE_RUNTIME_ROOT = prevEnv;
   }
 });

@@ -1,4 +1,4 @@
-# UpscaleCanva — Orca IDE Plugin (`v0.6.3`)
+# UpscaleCanva — Orca IDE Plugin (`v0.7.0`)
 
 > **플러그인 키**: `jplee.upscale-canva` · **실행 모드**: `trusted-worker` · **최소 Orca**: `>= 1.4.291` · **네트워크 포트**: `0개 (무포트)`
 
@@ -14,7 +14,7 @@
 
 - **OS / GPU**: Windows x64 + CUDA 호환 NVIDIA GPU 및 그래픽 드라이버 (CPU 폴백 비활성, CUDA 전용)
 - **Orca IDE**: `>= 1.4.291`
-- **디스크 여유 공간**: 최초 런타임 자동 설치 시 약 8~12GB (이미 `Upscaler` / `UpscaleCanva`가 설치된 PC는 추가 다운로드 없이 기존 런타임을 자동 재사용)
+- **디스크 여유 공간**: 최초 런타임 자동 설치 시 약 8~12GB (플러그인이 `%LOCALAPPDATA%\OrcaUpscaleCanva`에 독립 관리하며 외부 개발 폴더에 의존하지 않음)
 
 ---
 
@@ -42,16 +42,15 @@ orca plugin uninstall jplee.upscale-canva --json
 - 하단 상태바: **⚡ UpscaleCanva** 상태 표시
 - **Settings → MCP servers → From plugins**: **`upscale-canva`** 자동 등록 (`enabledForNewWorkspaces: true`)
 
-### 2-2. 로컬 CUDA AI 런타임 연결 (최초 1회)
+### 2-2. 로컬 CUDA AI 런타임 설치 (최초 1회 · 플러그인 자체 관리)
 
-플러그인 패키지 자체는 약 270KB로 가볍고, 대용량 Python `.venv`와 Real-ESRGAN 모델은 외부 폴더에 보관합니다.
+플러그인 패키지 자체는 약 280KB로 가볍고, 대용량 Python `.venv`와 Real-ESRGAN 모델은 **플러그인이 직접 관리하는 `%LOCALAPPDATA%\OrcaUpscaleCanva` 폴더**에 독립 설치·유지됩니다. (외부 개발 폴더나 사전 Python 설치에 의존하지 않으므로 어떤 Windows x64 + NVIDIA GPU PC에서도 동일하게 동작합니다.)
 
-1. **기존 `Upscaler` / `UpscaleCanva` 설치가 있는 PC**:
-   - 별도 설정 없이 기존 설치(`D:\MazeLineGit\Upscaler`, `%USERPROFILE%\UpscaleCanva` 등)를 **자동 탐지**해 바로 `준비됨` 상태가 됩니다.
-   - 다른 경로에 있다면 패널 상단 안내 배너 또는 **Settings → Plugins → UpscaleCanva → 런타임 폴더 경로(`runtimeRoot`)**에 폴더 경로를 입력하세요.
-2. **처음 설치하는 새 PC**:
-   - 우측 사이드바에서 **UpscaleCanva** 패널을 열고 상단의 **로컬 AI 런타임 자동 설치** 버튼을 클릭합니다. (또는 명령 팔레트에서 `UpscaleCanva: 로컬 CUDA 런타임 설치/복구` 실행)
-   - `%LOCALAPPDATA%\OrcaUpscaleCanva`에 `uv`, Python `3.10.20`, CUDA PyTorch `2.7.0+cu128`, `spandrel`, Real-ESRGAN 모델 2종을 SHA256 검증과 함께 자동 설치합니다.
+1. **원클릭 자동 설치 (권장)**:
+   - 상단 탭 바 **`+` → UpscaleCanva 작업실** 또는 우측 사이드바 **UpscaleCanva** 패널을 열고 상단의 **로컬 AI 런타임 자동 설치** 버튼을 클릭합니다. (또는 명령 팔레트에서 `UpscaleCanva: 로컬 CUDA 런타임 설치/복구` 실행, 또는 MCP `setup_upscaler_runtime` 호출)
+   - 플러그인에 내장된 설치 스크립트가 `%LOCALAPPDATA%\OrcaUpscaleCanva`에 `uv`, Python `3.10.20`, CUDA PyTorch `2.7.0+cu128`, `spandrel`, Real-ESRGAN 모델 2종을 SHA-256 검증과 함께 자동 구성합니다.
+2. **다른 드라이브에 설치하고 싶을 때 (선택)**:
+   - 설치 전 패널 상단 경로 입력칸 또는 **Settings → Plugins → UpscaleCanva → 런타임 설치 폴더 경로(`runtimeRoot`)**에 원하는 경로(예: `D:\OrcaUpscaleCanva`)를 입력하고 **설치 경로 적용** 후 **로컬 AI 런타임 자동 설치**를 누르세요.
 
 ---
 
@@ -179,7 +178,7 @@ Real-ESRGAN `float32` (`tile 256`) 기준 작업당 약 1.5~3.0 GB VRAM을 사�
 
 | 설정 키 | 기본값 | 설명 |
 |---|---|---|
-| `runtimeRoot` | `""` (자동 탐지) | Python `.venv`와 모델이 위치한 폴더 경로 |
+| `runtimeRoot` | `""` (`%LOCALAPPDATA%\OrcaUpscaleCanva`) | 플러그인이 직접 관리하는 Python `.venv`·모델 설치 폴더 경로 (다른 드라이브로 옮길 때만 지정) |
 | `dataRoot` | `%LOCALAPPDATA%\OrcaUpscaleCanva\data` | 업로드 원본, 확대 PNG, 작업 기록 저장 경로 |
 | `defaultModel` | `RealESRGAN_x2plus` | 패널·MCP 기본 확대 모델 |
 | `defaultTile` | `256` | 기본 CUDA 타일 크기 (`32`~`512`) |
