@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "upscale-canva",
   "name": "UpscaleCanva",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러. HTTP 포트 없이 병렬 GPU 처리 한도(1~8)와 초과분 큐 대기/처리 전환 회신·온디맨드 stdio MCP를 지원합니다.",
   "author": {
     "name": "MazeLine",

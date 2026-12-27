@@ -26,11 +26,11 @@ function Get-RuntimePath([string]$Rel) {
     return $resolved
 }
 
-function Invoke-Checked([string]$Exe, [string[]]$Args, [string]$Label) {
+function Invoke-Checked([string]$Exe, [string[]]$CommandArgs, [string]$Label) {
     $prev = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        & $Exe @Args 2>&1 | ForEach-Object { Write-Host $_ }
+        & $Exe @CommandArgs 2>&1 | ForEach-Object { Write-Host $_ }
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
