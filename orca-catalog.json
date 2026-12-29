@@ -1007,6 +1007,47 @@
           }
         }
       ]
+    },
+    {
+      "id": "jplee.bots-doing-graph",
+      "source": {
+        "kind": "git",
+        "url": "https://121.173.111.25/jplee/Orca-Custom-Plugin.git",
+        "ref": "main",
+        "path": "OrcaBotsDoingGraph"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "d62a4a8464154095a29e379fa73766acbaf928be",
+          "contentHash": "e9187aa3b5dd5b3e1646ab6f0200b7458ba7e6d30a9c759e0208ee445e017ee4",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.325",
+          "name": "OrcaBotsDoingGraph",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "OrcaBotsDoingGraph"
+            },
+            {
+              "kind": "customEditors",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            },
+            {
+              "kind": "newFiles",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            }
+          ],
+          "fileTypes": [
+            "obgraph"
+          ],
+          "editorFileTypes": [
+            "obgraph"
+          ]
+        }
+      ]
     }
   ]
 }
