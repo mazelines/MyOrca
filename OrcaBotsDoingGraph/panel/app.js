@@ -50,8 +50,10 @@ function transform() {
   main.style.setProperty('--cell',16*zoom+'px');
   main.style.backgroundPosition=x+'px '+y+'px';
 }
+let manualView=false;
 function fit() {
   if(!data || !width || height<=0) return;
+  manualView=false;
   if(narrow) {
     zoom=Math.min(1.1,(main.clientWidth-10)/width);
     x=(main.clientWidth-width*zoom)/2; y=10;
@@ -63,6 +65,7 @@ function fit() {
   transform();
 }
 function magnify(factor,cx=main.clientWidth/2,cy=main.clientHeight/2) {
+  manualView=true;
   const next=Math.min(2.5,Math.max(.1,zoom*factor));
   x=cx-(cx-x)*next/zoom; y=cy-(cy-y)*next/zoom; zoom=next;
   transform();
@@ -70,6 +73,7 @@ function magnify(factor,cx=main.clientWidth/2,cy=main.clientHeight/2) {
 main.onwheel=e=>{
   e.preventDefault();
   if(narrow&&!e.ctrlKey&&!e.metaKey){
+    manualView=true;
     y=Math.min(10,Math.max(main.clientHeight-height*zoom-66,y-e.deltaY));
     transform();return;
   }
@@ -81,7 +85,7 @@ main.onpointerdown=e=>{
   e.preventDefault();
   drag=[e.clientX-x,e.clientY-y]; main.setPointerCapture(e.pointerId);
 };
-main.onpointermove=e=>{if(drag){x=e.clientX-drag[0];y=e.clientY-drag[1];transform();}};
+main.onpointermove=e=>{if(drag){manualView=true;x=e.clientX-drag[0];y=e.clientY-drag[1];transform();}};
 main.onlostpointercapture=()=>drag=null;
 main.oncontextmenu=e=>e.preventDefault();
 const menu=$('botMenu'), goBot=$('goBot');
@@ -134,11 +138,12 @@ new ResizeObserver(()=>{
   const size=main.clientWidth+'x'+main.clientHeight;
   if(lastSize===size) return;
   lastSize=size;
-  if(narrow!==(main.clientWidth<620)) {
+  const layoutChanged=narrow!==(main.clientWidth<620);
+  if(layoutChanged) {
     narrow=!narrow;
     if(data) render();
   }
-  fit();
+  if(layoutChanged || !manualView) fit();
 }).observe(main);
 
 const pictures=new Map();
