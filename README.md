@@ -26,7 +26,7 @@
 |---|---|---:|---|---|
 | **UpscaleCanva** | `jplee.upscale-canva` | `0.7.1` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러 (새 탭 작업실·사이드바 UI·자체 관리 런타임·무포트 stdio MCP·CLI 폴백·병렬 GPU 큐 1~8) | [`OrcaUpscaleCanva/README.md`](./OrcaUpscaleCanva/README.md) |
 | **ImageSmartEditor** | `jplee.image-smart-editor` | `0.1.5` | 이미지 편집 작업실 (레벨·곡선 색 보정, 자르기, 레이어·브러시, 배경 제거, 원본 비교, PNG·JPG·WebP·TGA 저장, UpscaleCanva 전송) | [`OrcaImageSmartEditor/README.md`](./OrcaImageSmartEditor/README.md) |
-| **OrcaBotsDoingGraph** | `jplee.bots-doing-graph` | `0.1.0` | 봇 그룹별 세션 그래프, 위임·질문 흐름, 작업 진행률, 아바타와 봇 바로가기 (Windows, Orca 1.4.325 이상) | [`OrcaBotsDoingGraph/README.md`](./OrcaBotsDoingGraph/README.md) |
+| **OrcaBotsDoingGraph** | `jplee.bots-doing-graph` | `0.1.1` | 봇 그룹별 세션 그래프, 위임·질문 흐름, 작업 진행률, 아바타와 봇 바로가기 (Windows, Orca 1.4.325 이상) | [`OrcaBotsDoingGraph/README.md`](./OrcaBotsDoingGraph/README.md) |
 
 > 앞으로 추가되는 커스텀 플러그인도 이 저장소의 최상위 디렉터리 단위로 관리되며, 위 목록과 [`orca-catalog.json`](./orca-catalog.json)에 함께 등록됩니다.
 
