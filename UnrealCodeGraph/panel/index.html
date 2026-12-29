@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ko" data-preference="system" data-theme="dark">
+<head>
+<meta charset="utf-8">
+
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UnrealCodeGraph</title>
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./orca.css">
+</head>
+<body>
+<button id="skip" data-text="skip"></button>
+<aside id="sidebar">
+<button id="collapse" class="plain" data-text="close"></button>
+  <div class="brand"><svg width="32" height="34" viewBox="0 0 32 34" fill="none"><path d="M7 8v17l18-8V6M7 8l18 9" stroke="currentColor" stroke-width="2.6"/><circle cx="7" cy="8" r="5" fill="currentColor"/><circle cx="7" cy="25" r="5" fill="currentColor"/><circle cx="25" cy="17" r="5" fill="currentColor"/><circle cx="25" cy="5" r="3.5" fill="currentColor"/></svg>UnrealCodeGraph</div>
+  <div class="caption"><span data-text="workspace"></span> <button id="db" class="plain" data-text="db"></button></div>
+  <div id="workspace"></div>
+  <select id="label" data-aria="scope"></select>
+  <div class="caption"><div id="stats"></div><button class="plain" id="manage" data-text="manage"></button></div>
+  <select id="recentDb" data-aria="recentDb" hidden></select>
+  <div class="pair"><button id="add" data-text="add"></button><button id="refresh" data-text="refresh"></button></div>
+  <button id="asset" data-text="asset"></button>
+  <hr>
+  <div class="caption"><span data-text="history"></span> <button id="clear" class="plain" data-text="clear"></button></div>
+  <div id="history"></div>
+  <div class="themeLabel" id="themeTitle" data-text="theme"></div>
+  <div id="themes" role="group" aria-labelledby="themeTitle">
+    <button value="system" data-text="system"></button>
+    <button value="light" data-text="light"></button>
+    <button value="dark" data-text="dark"></button>
+  </div>
+  <footer><span><i></i> <span id="sharing" data-text="local"></span></span><button class="plain" id="sync" data-text="sync"></button></footer>
+</aside>
+<main>
+  <header><button id="menu" data-aria="sessionMenu">☰</button><button id="backNav" data-aria="backNav" disabled>←</button><button id="forwardNav" data-aria="forwardNav" disabled>→</button><h1 data-text="title"></h1><select id="language" data-aria="language"><option value="ko">한국어</option><option value="en">English</option><option value="ja">日本語</option></select><button id="keys" data-aria="shortcuts"></button><select id="editor" data-aria="editor"><option value="orca">Orca</option><option value="code">VS Code</option><option value="rider">Rider</option><option value="visual">Visual Studio</option></select></header>
+  <form id="search" role="search" data-aria="symbol">
+    <div class="bar"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+      <input id="query" aria-keyshortcuts="Control+k" data-placeholder="query" autocomplete="off" required data-aria="symbol">
+      <button type="button" class="plain" id="clearQuery" data-aria="clearQuery" hidden>×</button>
+      <kbd>Ctrl K</kbd><button class="primary" data-text="search"></button></div>
+    <nav data-aria="modes"><div id="modes"></div><select data-aria="other" id="other" hidden></select><span id="status" role="status"></span></nav>
+  </form>
+  <div id="notice" role="alert" hidden></div>
+  <section id="welcome"><div class="motif" aria-hidden="true"><svg viewBox="0 0 280 96" fill="none"><path d="M49 24 C93 24 78 48 115 48 M49 72 C93 72 78 48 115 48 M165 48 C202 48 189 24 231 24 M165 48 C202 48 189 72 231 72"/><rect x="10" y="12" width="42" height="24" rx="6"/><rect x="10" y="60" width="42" height="24" rx="6"/><rect x="228" y="12" width="42" height="24" rx="6"/><rect x="228" y="60" width="42" height="24" rx="6"/><rect class="pivot" x="109" y="30" width="62" height="36" rx="8"/><path class="codeMark" d="m133 42-7 6 7 6m14-12 7 6-7 6m-5-15-4 18"/></svg></div><h2 id="intro"></h2><p id="tip"></p><div id="samples"></div></section>
+  <div id="results" hidden>
+    <section id="map">
+      <div class="sectionTitle"><h2 data-text="graph"></h2><small id="warning"></small>
+        <div class="tools">
+          <button id="zoomOut" data-aria="zoomOut">−</button><button id="zoomReset" data-aria="zoomReset">100%</button>
+          <button id="zoomIn" data-aria="zoomIn">+</button><button id="fit" data-text="fit"></button>
+          <button id="levels" data-text="levels" aria-expanded="false"></button>
+          <button id="svg">SVG</button><button id="png">PNG</button>
+        </div><div id="pager" hidden><button id="prev" data-aria="prev">‹</button><span id="page"></span><button id="next" data-aria="next">›</button></div><button class="plain" id="fold" aria-expanded="true" aria-controls="graph" data-text="fold"></button></div>
+      <div id="graph"><div id="canvas"><svg id="edges" aria-hidden="true"></svg><div id="incoming"></div><div id="focus"></div><div id="outgoing"></div></div></div>
+      <div id="tree" hidden></div>
+    </section>
+    <div id="heightGrip" role="separator" tabindex="0" aria-orientation="horizontal" data-aria="resizeGraph"></div>
+    <div id="split">
+      <section class="matches"><div class="sectionTitle"><h2 data-text="results"></h2><small id="count"></small></div><div id="list"></div></section>
+      <div id="widthGrip" role="separator" tabindex="0" aria-orientation="vertical" data-aria="resizeList"></div>
+      <section id="preview">
+        <div class="sectionTitle"><h2 id="file"></h2><button id="copy" class="plain" data-text="copy"></button><button id="open" data-text="open"></button></div>
+        <div class="fileTools">
+          <div id="path"></div>
+          <div class="tools">
+            <button id="more" data-text="more"></button><button id="copyCode" data-text="copyCode"></button>
+            <button id="pair" data-text="pair"></button>
+            <button id="macroView" data-text="macroView"></button>
+            <button id="comparison" data-text="comparison" hidden></button>
+          </div>
+        </div>
+        <details id="evidence"><summary data-text="evidence"></summary><div id="reason"></div></details>
+        <pre id="code" tabindex="0" role="region" aria-labelledby="file"></pre>
+      </section>
+    </div>
+  </div>
+</main>
+<dialog id="sideBySide" aria-labelledby="sideTitle">
+  <div class="pair"><h2 id="sideTitle"></h2><button id="closeSides" data-text="close"></button></div>
+  <p id="sideNote" role="status"></p>
+  <div id="sides"></div>
+</dialog>
+<dialog id="keyHelp" aria-labelledby="keyTitle">
+  <div class="pair"><h2 id="keyTitle" data-text="shortcuts"></h2><button id="closeKeys" data-text="close"></button></div>
+  <dl>
+    <dt>Ctrl K</dt><dd data-text="skip"></dd>
+    <dt>Esc</dt><dd data-text="clearQuery"></dd>
+    <dt>Alt ← / →</dt><dd data-text="trail"></dd>
+    <dt>F3 / Shift F3</dt><dd data-text="nextHit"></dd>
+    <dt>Ctrl Enter</dt><dd data-text="open"></dd>
+    <dt>?</dt><dd data-text="shortcuts"></dd>
+  </dl>
+  <button id="resetLayout" data-text="resetLayout"></button>
+</dialog>
+<dialog id="manager" aria-labelledby="manageTitle">
+  <div class="pair"><h2 id="manageTitle" data-text="manageTitle"></h2><button data-text="close" id="closeManager"></button></div>
+  <h3 id="managed"></h3><p id="details"></p>
+  <button id="check" data-text="check"></button>
+  <p id="freshness" role="status"></p>
+  <label for="replacement" data-text="checkLabel"></label>
+  <div class="pair"><input id="replacement"><button id="rename" data-text="rename"></button></div>
+  <label for="confirmation" data-text="confirmLabel"></label>
+  <div class="pair"><input id="confirmation"><button id="remove" data-text="remove" disabled></button></div>
+  <p id="manageError" role="alert"></p>
+</dialog>
+<dialog id="dialog" aria-labelledby="createTitle">
+<form id="create">
+  <h2 id="createTitle" data-text="create"></h2>
+  <label for="source" data-text="source"></label>
+  <div class="pair"><input id="source" data-placeholder="folder" required><button type="button" id="pick" data-text="browse"></button></div>
+  <button id="useWorkspace" type="button" class="plain" data-text="activeWorkspace"></button>
+  <p id="sourceHint" data-text="trustHint"></p>
+  <label for="newLabel" data-text="label"></label><input id="newLabel" data-placeholder="example" required>
+  <div class="pair"><button type="button" id="back" data-text="cancel"></button><button class="primary" data-text="build"></button></div>
+</form>
+</dialog>
+<dialog id="blueprint" aria-labelledby="assetTitle">
+  <div class="pair"><h2 id="assetTitle" data-text="nodeTitle"></h2><button id="dismiss" data-text="close"></button></div>
+  <form id="inspect">
+    <label for="assetPath" data-text="uncooked"></label>
+    <div class="pair"><input autofocus required id="assetPath" data-placeholder="paste"><button type="button" id="browse" data-text="browse"></button><button class="primary" data-text="inspect"></button></div>
+  </form>
+  <p id="summary" role="status"></p>
+  <input id="filter" data-aria="filter" data-placeholder="filter" hidden>
+  <div id="nodes"></div>
+</dialog>
+<dialog id="busy" aria-labelledby="busyTitle"><h2 id="busyTitle" data-text="indexing"></h2><progress aria-labelledby="busyTitle"></progress><p id="progress" role="status"></p><p id="elapsed"></p><button id="cancel" data-text="stop"></button></dialog>
+<dialog id="setup" aria-labelledby="setupTitle">
+  <div class="brand" id="setupTitle">UnrealCodeGraph <small id="version"></small></div>
+  <p id="phase" role="status" data-text="connect"></p>
+  <progress id="installProgress" max="31947163"></progress>
+  <details id="offlineInfo" hidden><summary data-text="offline"></summary><code id="offlinePath"></code></details>
+  <p role="alert" id="setupError"></p><button id="install" class="primary" hidden></button>
+</dialog>
+<dialog id="copyDialog"><p data-text="clipboard"></p><textarea readonly id="manualText"></textarea><button data-text="close"></button></dialog>
+<dialog id="saveDialog"><div class="pair"><button data-text="cancel"></button><button id="saveFile" class="primary" data-text="exportSave"></button></div></dialog>
+<script src="./messages.js"></script>
+<script src="./bridge.js"></script>
+<script src="./app.js"></script>
+<script src="./explorer.js"></script>
+<script src="./evidence.js"></script>
+<script src="./start.js"></script>
+</body></html>

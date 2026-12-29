@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "unreal-code-graph",
+  "name": "UnrealCodeGraph",
+  "version": "0.1.0",
+  "description": "Unreal Engine C++ 호출 그래프·소스 탐색·버전 비교·블루프린트 참조 검사. Windows x64 로컬 분석과 읽기 전용 MCP를 지원합니다.",
+  "author": { "name": "MazeLine" },
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": { "orca": ">=1.4.291" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "capabilities": [
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "explorer", "title": "UnrealCodeGraph", "icon": "branch",
+        "entry": "panel/index.html", "ui": "html", "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "graph", "title": "UnrealCodeGraph", "icon": "assets/icon.png",
+        "extensions": [".ucgraph"], "entry": "panel/index.html",
+        "priority": "default", "contentKind": "text", "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "explore", "title": "UnrealCodeGraph", "extension": ".ucgraph",
+        "template": "templates/explorer.ucgraph", "icon": "assets/icon.png"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language", "title": "탐색기 언어", "type": "string", "default": "ko",
+        "enum": ["ko","en","ja"], "enumLabels": ["한국어","English","日本語"]
+      },
+      {
+        "key": "theme", "title": "탐색기 테마", "type": "string", "default": "system",
+        "enum": ["system","light","dark"], "enumLabels": ["Orca","밝게","어둡게"]
+      },
+      {
+        "key": "editor", "title": "소스 편집기", "type": "string", "default": "orca",
+        "enum": ["orca","code","rider","visual"], "enumLabels": ["Orca","VS Code","Rider","Visual Studio"]
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "unreal-code-graph",
+        "command": "node",
+        "args": [
+          "-e",
+          "const p=require('node:path'),fs=require('node:fs'),base=p.join(process.env.LOCALAPPDATA,'OrcaUnrealCodeGraph'),exe=p.join(base,'0.1.0','bin','ucg.exe');if(!fs.existsSync(exe)||require('node:crypto').createHash('sha256').update(fs.readFileSync(exe)).digest('hex')!=='de0a78d6b7b60c6032b2a415b68da51d1f13522993539310541ea0a1a247123a')throw Error('Open UnrealCodeGraph in Orca and install the verified runtime first.');const r=require('node:child_process').spawnSync(exe,['--db',p.join(base,'workspace.db'),'mcp'],{cwd:base,windowsHide:true,stdio:'inherit'});if(r.error)throw r.error;process.exitCode=r.status??1"
+        ]
+      }
+    ]
+  }
+}
