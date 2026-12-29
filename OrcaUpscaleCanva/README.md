@@ -24,7 +24,7 @@
 
 ```powershell
 # 1) 커스텀 플러그인 카탈로그 추가 (최초 1회)
-orca plugin catalog add https://121.173.111.25/jplee/Orca-Custom-Plugin.git --json
+orca plugin catalog add https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git --json
 # 안내된 --approve <cat1-...> 옵션을 붙여 승인
 
 # 2) 플러그인 설치

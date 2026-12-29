@@ -8,7 +8,7 @@
       "id": "jplee.image-smart-editor",
       "source": {
         "kind": "git",
-        "url": "https://121.173.111.25/jplee/Orca-Custom-Plugin.git",
+        "url": "https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git",
         "ref": "main",
         "path": "OrcaImageSmartEditor"
       },
@@ -229,7 +229,7 @@
       "id": "jplee.upscale-canva",
       "source": {
         "kind": "git",
-        "url": "https://121.173.111.25/jplee/Orca-Custom-Plugin.git",
+        "url": "https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git",
         "ref": "main",
         "path": "OrcaUpscaleCanva"
       },
@@ -1012,7 +1012,7 @@
       "id": "jplee.bots-doing-graph",
       "source": {
         "kind": "git",
-        "url": "https://121.173.111.25/jplee/Orca-Custom-Plugin.git",
+        "url": "https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git",
         "ref": "main",
         "path": "OrcaBotsDoingGraph"
       },

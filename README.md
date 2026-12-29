@@ -4,7 +4,7 @@
 사내 워크플로에 맞춘 로컬 도구·UI 패널·새 탭 에디터·에이전트/봇 MCP 연동을 하나의 카탈로그로 묶어, 팀 내 여러 PC에서 일관되게 설치하고 업데이트할 수 있도록 구성했습니다.
 
 - **카탈로그 이름**: `MazeLine Orca Custom Plugins`
-- **저장소 / 카탈로그 URL**: `https://121.173.111.25/jplee/Orca-Custom-Plugin.git`
+- **저장소 / 카탈로그 URL**: `https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git`
 - **규격**: Orca Plugin Manifest v2 · Catalog v2 (`orca-catalog.json`)
 
 ---
@@ -39,13 +39,13 @@
 - **Orca IDE**: 각 플러그인이 요구하는 최소 버전 이상 설치 (`Settings → Plugins` 활성화)
 - **Gitea 인증**: 설치할 PC의 Git에서 아래 명령이 비밀번호 프롬프트 없이 통과해야 합니다.
   ```powershell
-  git ls-remote https://121.173.111.25/jplee/Orca-Custom-Plugin.git
+  git ls-remote https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git
   ```
 
 ### 2. 카탈로그 등록 (PC당 최초 1회)
 
 ```powershell
-orca plugin catalog add https://121.173.111.25/jplee/Orca-Custom-Plugin.git --json
+orca plugin catalog add https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git --json
 # 출력된 --approve <cat1-...> 지문을 확인하고 같은 명령에 붙여 승인
 ```
 
