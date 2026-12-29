@@ -113,7 +113,7 @@ function showMenu(event,btn,node) {
       noticeTimeout=setTimeout(()=>box.hidden=true,4500);
     };
     try {
-      const result=await window.orca.plugin.request('graph.focusBot',{botId:node.botId},{timeoutMs:16000});
+      const result=await window.orca.plugin.request('graph.focusBot',{botId:node.botId},{timeoutMs:25000});
       if(result.error) notify(result.error);
     } catch { notify('봇 바로가기 요청을 처리하지 못했습니다.'); }
     finally { opening=false;closeMenu(); }
@@ -127,7 +127,13 @@ main.addEventListener('wheel',()=>closeMenu());
 $('fit').onclick=fit;
 $('minus').onclick=()=>magnify(.8);
 $('plus').onclick=()=>magnify(1.25);
+let lastSize;
 new ResizeObserver(()=>{
+  // A kept sidebar may briefly have zero size while Orca switches tabs.
+  if(!main.clientWidth || !main.clientHeight) return;
+  const size=main.clientWidth+'x'+main.clientHeight;
+  if(lastSize===size) return;
+  lastSize=size;
   if(narrow!==(main.clientWidth<620)) {
     narrow=!narrow;
     if(data) render();

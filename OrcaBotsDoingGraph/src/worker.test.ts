@@ -87,6 +87,7 @@ test('group node shortcut focuses the current home of the exact bot', async () =
   const calls:string[][]=[];
   const invoke=async (...args:string[])=>{
     calls.push(args);
+    if(args[0]==='plugin') return {plugins:[{pluginKey:'jplee.bots-doing-graph',status:'running'}]};
     if(args[1]==='list') return {bots:[{id:'target'}]};
     if(args[2]==='open') return {};
     return {chats:[{id:'group'},{id:'old',home:true,closed:true},{id:'home',home:true}]};
@@ -94,8 +95,13 @@ test('group node shortcut focuses the current home of the exact bot', async () =
   assert.deepEqual(await worker.focusBot('target',invoke),{ok:true});
   assert.deepEqual(calls,[
     ['bot','list'],['bot','chats','--bot','target'],
-    ['bot','chats','open','home','--bot','target','--focus']
+    ['bot','chats','open','home','--bot','target','--focus'],
+    ['plugin','list'],['plugin','open','jplee.bots-doing-graph','--panel','flow']
   ]);
+  calls.length=0;
+  assert.deepEqual(await worker.focusBot('target',invoke,'editor'),{ok:true});
+  assert.equal(calls.length,3);
+  assert.equal(calls.some(args=>args[0]==='plugin'),false);
   calls.length=0;
   assert.equal(typeof (await worker.focusBot('deleted',invoke)).error,'string');
   assert.deepEqual(calls,[['bot','list']]);

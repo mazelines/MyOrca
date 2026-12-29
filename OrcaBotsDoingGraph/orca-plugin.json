@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "bots-doing-graph",
   "name": "OrcaBotsDoingGraph",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": { "name": "MazeLine" },
   "license": "MIT",
   "description": "로컬 Orca 봇 세션의 위임, 질문, 응답 상태와 작업 진행 현황을 그래프로 표시합니다.",
@@ -13,7 +13,7 @@
   "capabilities": [],
   "contributes": {
     "panels": [
-      { "id": "flow", "title": "OrcaBotsDoingGraph", "icon": "branch", "entry": "panel/index.html", "ui": "html" }
+      { "id": "flow", "title": "OrcaBotsDoingGraph", "icon": "branch", "entry": "panel/index.html", "ui": "html", "whenHidden": "keep" }
     ],
     "customEditors": [
       { "id": "graph", "title": "OrcaBotsDoingGraph", "extensions": [".obgraph"], "entry": "panel/index.html", "priority": "default", "contentKind": "text", "frame": "isolated" }

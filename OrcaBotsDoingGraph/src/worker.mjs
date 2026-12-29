@@ -87,7 +87,7 @@ export async function snapshot() {
   return {...buildGraph(bots,activity?.agents || [],records),avatars};
 }
 
-export async function focusBot(botId, invoke=call) {
+export async function focusBot(botId, invoke=call, surface='panel') {
   try {
     const {bots}=await invoke('bot','list');
     if(!botId || !bots.some(bot=>bot.id===botId)) return {error:'현재 Bots 목록에 없는 봇입니다.'};
@@ -95,16 +95,29 @@ export async function focusBot(botId, invoke=call) {
     const home=chats.find(chat=>chat.home && !chat.closed);
     if(!home?.id) return {error:'열려 있는 홈 채팅을 찾지 못했습니다.'};
     await invoke('bot','chats','open',home.id,'--bot',botId,'--focus');
-    return {ok:true};
   } catch {
     return {error:'Orca에서 봇을 열 수 없습니다. 새로고침 후 다시 시도하세요.'};
   }
+  // Focusing a bot switches the sidebar to its overview. Restore only the
+  // sidebar that initiated the shortcut, without stealing focus from chat.
+  if(surface==='panel') {
+    try {
+      const {plugins}=await invoke('plugin','list');
+      const graph=plugins.find(p=>p.status==='running' &&
+        ['jplee.bots-doing-graph','local.bots-doing-graph'].includes(p.pluginKey));
+      if(!graph) throw Error('graph unavailable');
+      await invoke('plugin','open',graph.pluginKey,'--panel','flow');
+    } catch {
+      return {error:'봇 홈을 열었지만 Doing Graph 패널을 복원하지 못했습니다.'};
+    }
+  }
+  return {ok:true};
 }
 
 let handler, surfaceHandler, avatarHandler, focusHandler;
 export default function activate(orca) {
   let pending, cache;
-  focusHandler = orca.panels.handle('graph.focusBot', input=>focusBot(input?.botId));
+  focusHandler = orca.panels.handle('graph.focusBot', (input,{panel})=>focusBot(input?.botId,call,panel.surface));
   avatarHandler = orca.panels.handle('graph.avatar', getAvatar);
   surfaceHandler = orca.panels.handle('graph.surface', (_, {panel}) => ({surface:panel.surface}));
   handler = orca.panels.handle('graph.snapshot', async () => {
