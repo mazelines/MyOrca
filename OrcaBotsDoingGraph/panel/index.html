@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrcaBotsDoingGraph</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <strong><svg width="27" height="26" viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 13H9Q14 13 14 8T20 3H24M9 13Q14 13 14 18T20 23H24"/><circle cx="4" cy="13" r="3"/><circle cx="24" cy="3" r="2"/><circle cx="24" cy="23" r="2"/></svg>Doing Graph</strong>
+  <select id="scope" aria-label="봇 그룹"></select>
+  <div class="actions">
+    <button id="mode">데모</button>
+    <button id="pause">Ⅱ 일시정지</button>
+    <button id="refresh" title="새로고침" aria-label="새로고침">↻</button>
+  </div>
+</header>
+<section id="strip"><b id="signal">연결 중</b><span id="summary"></span><time></time></section>
+<div id="warning" role="alert" hidden></div>
+<div id="content">
+<main>
+  <div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div></div>
+  <p id="empty">세션을 불러오는 중…</p>
+  <nav><button id="minus" aria-label="축소">−</button><button id="fit" title="전체 맞춤">맞춤</button><button id="plus" aria-label="확대">+</button></nav>
+  <div id="legend"><i></i>처리 중<i></i>응답 대기<i></i>응답 완료<i></i>미응답 종료</div>
+</main>
+<aside hidden><button id="close" aria-label="상세 닫기">×</button><article></article></aside>
+</div>
+<div id="botMenu" role="menu" aria-label="봇 메뉴" hidden>
+  <small id="botName"></small>
+  <button role="menuitem" id="goBot">봇 바로가기 <span aria-hidden="true">↗</span></button>
+</div>
+<div id="notice" role="status" hidden></div>
+<script src="./app.js"></script>
+</body></html>
