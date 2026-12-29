@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><body>
+<script type="module">
+import {mount} from '../pose/editor/stage.js'
+const initial=()=>({yaw:0,pitch:0.035,distance:3.55,models:['female','male']})
+const view=await mount(initial(),null,initial)
+view.roots[0].position.x=-.46
+view.roots[1].rotation.y=-.16
+view.camera.updateProjectionMatrix()
+view.render()
+</script>

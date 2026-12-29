@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "pose",
+  "name": "Orca 3D Pose",
+  "version": "0.1.0",
+  "description": "Local 3D staging and camera editor",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "pose",
+        "title": "Orca 3D Pose",
+        "extensions": [
+          ".orcapose"
+        ],
+        "entry": "editor/main.ts",
+        "frame": "isolated"
+      }
+    ],
+    "panels": [
+      {
+        "id": "stage",
+        "title": "Orca 3D Pose",
+        "icon": "puzzle",
+        "entry": "editor/panel.ts"
+      }
+    ]
+  }
+}
+

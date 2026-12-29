@@ -1,0 +1,25 @@
+﻿<!DOCTYPE html><meta charset="utf-8"><body>
+<script type="module">
+import {mount} from '../pose/editor/stage.js'
+import {fullBody} from '../pose/editor/rig.js'
+import * as T from '../pose/vendor/three.module.js'
+const init=()=>JSON.parse(localStorage.testScene||'{"version":1,"yaw":0,"pitch":0.06,"distance":4,"models":["male"]}')
+const doc={change(value){localStorage.testScene=value},onReplace(){}}
+window.view=await mount(init(),doc,JSON.parse)
+window.runIK=(i,n,feet,delta)=>{
+ const a=view.actors[i].rig
+ const at=j=>a.joints[j].getWorldPosition(new T.Vector3())
+ const find=name=>a.joints.findIndex(o=>o.name===name)
+ const k=find(n)
+ a.pins.clear()
+ for(const name of feet)a.pins.set(find(name),at(find(name)))
+ const start=at(k),target=start.clone().add(new T.Vector3(...delta))
+ const skin=[]
+ a.root.traverse(o=>{if(o.isSkinnedMesh)skin.push(o)})
+ const points=()=>skin.map(o=>o.getVertexPosition(0,new T.Vector3()))
+ const before=points()
+ const residual=fullBody(a,k,target,32)
+ view.render()
+ return {residual,hand:at(k).distanceTo(target),feet:[...a.pins].map(([j,p])=>at(j).distanceTo(p)),skin:points().some((v,j)=>v.distanceTo(before[j])>1e-5)}
+}
+</script>

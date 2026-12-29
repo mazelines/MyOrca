@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><body>
+<script type="module">
+import {rawReplay} from './raw.js'
+import {mount} from '../pose/editor/stage.js'
+import {Vector3} from '../pose/vendor/three.module.js'
+try{
+ const state={yaw:0,pitch:0.12,distance:5}
+ const view=await mount(state,null,()=>({...state}))
+ const {renderer,camera,roots,arms,render,pick}=view
+ const c=renderer.domElement
+ const b=c.getBoundingClientRect()
+ const ids=roots.map(root=>{
+    const p=new Vector3(root.position.x,1.31,0).project(camera)
+    const opts={clientX:b.left+(p.x+1)*b.width/2,clientY:b.top+(1-p.y)*b.height/2,pointerId:1}
+    c.dispatchEvent(new PointerEvent('pointerdown',opts))
+    c.dispatchEvent(new PointerEvent('pointerup',opts))
+    return view.selection()
+ })
+ const hand=roots[0].getObjectByName('Wrist_L'),pos=()=>hand.getWorldPosition(new Vector3())
+ const start=pos();arms[0].rotation.z+=1;render()
+ const moved=pos().distanceTo(start)>.3
+ c.dispatchEvent(new WheelEvent('wheel',{deltaY:50}))
+ const zoomed=state.distance>5
+ const gl=renderer.getContext()
+
+ const selector=document.querySelector('#model')
+ selector.value='male'
+ selector.dispatchEvent(new Event('change'))
+ const swapped=state.actors.map(a=>a.type).join()==='female,male,male' && roots[2].getObjectByName('Thorax')!==undefined
+ const independent=roots[1].getObjectByName('Elbow_L')!==roots[2].getObjectByName('Elbow_L')
+ const raw=rawReplay(view)
+ function measure(draw,ctx){
+    draw()
+    const pixel=new Uint8Array(4)
+    const read=()=>ctx.readPixels(0,0,1,1,ctx.RGBA,ctx.UNSIGNED_BYTE,pixel)
+    read()
+    const t=performance.now()
+    for(let i=0;i<30;i++){draw();read()}
+    return +((performance.now()-t)/30).toFixed(3)
+ }
+ const three=measure(render,gl),flat=measure(raw.render,raw.gl)
+ document.body.textContent=JSON.stringify({ids,moved,zoomed,swapped,independent,three,flat,w:c.width,h:c.height,error:[gl.getError(),raw.gl.getError()],calls:renderer.info.render.calls})
+}catch(e){document.body.textContent=e.stack}
+</script>

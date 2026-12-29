@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 2,
+  "id": "m0-probe",
+  "name": "M0 Probe",
+  "version": "0.1.0",
+  "description": "M0 local diagnostics only",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "m0-probe",
+        "title": "M0 Probe",
+        "icon": "puzzle",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [],
+  "main": "worker.mjs"
+}
