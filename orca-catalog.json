@@ -1018,6 +1018,48 @@
       },
       "releases": [
         {
+          "version": "0.4.0",
+          "commit": "ee5f97e9dc246586266603b13f842e7dfffa6f73",
+          "contentHash": "153ab06e7a0023333b892f8695da9e7994f4e5ef56cbfdbf72b5cdf780c254e2",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.325",
+          "name": "OrcaBotsDoingGraph",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "OrcaBotsDoingGraph"
+            },
+            {
+              "kind": "commands",
+              "name": "OrcaBotsDoingGraph 열기"
+            },
+            {
+              "kind": "customEditors",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            },
+            {
+              "kind": "newFiles",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Doing Graph"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "obgraph"
+          ],
+          "editorFileTypes": [
+            "obgraph"
+          ]
+        },
+        {
           "version": "0.3.0",
           "commit": "3218df31528d7a34f0283e2776373564dfbc6a66",
           "contentHash": "a97542bf422c0399ccfcbd0342f186b069231b9124bc6661a313dad9c0c53804",
