@@ -1018,6 +1018,39 @@
       },
       "releases": [
         {
+          "version": "0.2.0",
+          "commit": "e1d3cbb0dbedab49f05a338580f87ccc223f96da",
+          "contentHash": "45d06ef15a153b720dc99eb216e4a7c3daed0ac8f24c42d5e5f0fb516c75df59",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.325",
+          "name": "OrcaBotsDoingGraph",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "OrcaBotsDoingGraph"
+            },
+            {
+              "kind": "customEditors",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            },
+            {
+              "kind": "newFiles",
+              "name": "OrcaBotsDoingGraph",
+              "detail": ".obgraph"
+            }
+          ],
+          "capabilities": [
+            "storage:own"
+          ],
+          "fileTypes": [
+            "obgraph"
+          ],
+          "editorFileTypes": [
+            "obgraph"
+          ]
+        },
+        {
           "version": "0.1.2",
           "commit": "aed776a2c7803e54e3565e930cd3d4e3588a369c",
           "contentHash": "74c55d4db7ac05645f59918e5b00fda1ed692721ad4e33e32e303ceff5af69c1",
