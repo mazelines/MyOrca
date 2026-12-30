@@ -1,8 +1,8 @@
 "use strict";
 const GraphRender=(()=>{
-  const {label,time,stale,keyOf,canDelegate}=GraphModel;
+  const {label,time,stale,keyOf,canDelegate,isLocal}=GraphModel;
   const colors={working:'var(--run)',pending:'var(--wait)',waiting:'var(--wait)',blocked:'var(--error)',
-    done:'var(--done)',stopped:'var(--error)',stale:'var(--old)',requested:'var(--accent)',unknown:'var(--muted)'};
+    done:'var(--done)',stopped:'var(--error)',stale:'var(--old)',requested:'var(--accent)',missed:'var(--error)',unknown:'var(--muted)'};
   const date=t=>Number.isFinite(time(t))?new Date(time(t)).toLocaleString('ko-KR',
     {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'시간 미확인';
 const el = (parent,tag,text,cls) => {
@@ -34,7 +34,7 @@ function shape(parent,tag,attrs) {
   const disposition=n=>n.closed?' · 종료됨':n.deleted?' · 삭제 추정':n.worker?' · '+label(n.dispatch):'';
   const attention=n=>n.needs?'확인 필요 '+n.needs:n.old?'오래된 대기 '+n.old:n.pending?'응답 대기 '+n.pending:'';
 
-  function create({cards,svg,aside,article,select,toggle,menu,open,conceal,reveal,cancel}) {
+  function create({cards,svg,aside,article,select,toggle,menu,open,conceal,reveal,cancel,nudge,stopWorker,pane}) {
     const frames=new Map(),buttons=new Map(),wires=new Map(),pictures=new Map();
     let graph,data,detailKey;
     function portrait(parent,n) {
@@ -151,7 +151,7 @@ function shape(parent,tag,attrs) {
       shape(g,'path',{d:path,fill:'none',stroke:'transparent','stroke-width':15});
       const line=shape(g,'path',{d:path,fill:'none',stroke:color,'stroke-width':merged?3.5:2.5,
         opacity:e.mode==='done'?.77:1,class:'wire','stroke-linejoin':'round',
-        'stroke-dasharray':e.pending?'6 5':e.mode==='requested'?'2 5':'none'});
+        'stroke-dasharray':e.pending?'6 5':['requested','missed'].includes(e.mode)?'2 5':'none'});
       const len=line.getTotalLength();
       const p=line.getPointAtLength(len*.62),q=line.getPointAtLength(len*.62+1);
       shape(g,'path',{d:'M-8 -7 L0 0 -8 7 7 0Z',fill:color,
@@ -187,16 +187,29 @@ function shape(parent,tag,attrs) {
       el(p,'small',label(r.kind)+' · '+label(old?'stale':r.outcome)+' · '+date(r.at),old?'alert':'');
       if(r.missingMessage) el(p,'small','원본 메시지 없음');
       if(r.ended) el(p,'small','종료 '+date(r.ended));
-      if(r.outcome==='requested') el(p,'small','보내는 봇이 지시를 받았습니다. 실제 위임이 기록되면 바뀝니다.');
-      if(!r.id || r.outcome==='requested') return;
+      const note={requested:'보내는 봇이 지시를 받았습니다. 실제 위임이 기록되면 바뀝니다.',
+        uncertain:'보내는 채팅에 도착했는지 확인하고 있습니다.',absent:'보내는 채팅에서 지시를 찾지 못했습니다. 지시 추적에서 다시 보낼 수 있습니다.',
+        missed:'보내는 봇의 턴이 끝났지만 위임 기록이 없습니다. 지시 추적에서 다시 보낼 수 있습니다.'}[r.outcome];
+      if(note) el(p,'small',note);
+      if(r.nudged) el(p,'small','재촉함');
+      if(!r.id || isLocal(r)) return;
       const row=el(p,'span',null,'row');
       if(hidden) {
         el(row,'button','다시 표시').onclick=()=>reveal([r.id]);
         return;
       }
-      if(r.outcome==='pending') {
-        const stop=el(row,'button',r.canceling?'취소 요청됨':'위임 취소 요청');
-        stop.disabled=!!r.canceling || !window.orca?.plugin || data.demo;
+      const off=!window.orca?.plugin || data.demo;
+      if(r.kind==='dispatch') {
+        if(['pending','dispatched'].includes(r.outcome)) {
+          const stop=el(row,'button','워커 중지');
+          stop.disabled=off;stop.onclick=()=>stopWorker(r);
+        }
+      } else if(r.outcome==='pending') {
+        if(r.silent) el(p,'small','취소를 요청했지만 아직 회신이 없습니다.','alert');
+        const poke=el(row,'button','재촉');
+        poke.disabled=off || !!r.canceling || !!r.nudged;poke.onclick=()=>nudge(r);
+        const stop=el(row,'button',r.silent?'취소 다시 요청':r.canceling?'취소 요청됨':'위임 취소 요청');
+        stop.disabled=off || r.canceling && !r.silent;
         stop.onclick=()=>cancel(r);
       }
       el(row,'button','그래프에서 숨기기').onclick=()=>conceal([r.id]);
@@ -204,6 +217,16 @@ function shape(parent,tag,attrs) {
     function details(key) {
       for(const map of [buttons,wires]) for(const [id,{node}] of map)
         if(node.classList.contains('selected')!==(id===key)) node.classList.toggle('selected',id===key);
+      const list=pane(key);
+      if(list) {
+        const signature='pane'+key+list.signature;
+        if(detailKey===signature) return;
+        detailKey=signature;
+        article.replaceChildren();
+        aside.hidden=false;
+        list.draw(article);
+        return;
+      }
       const node=graph?.index.get(key);
       const edge=graph?.bundles.get(key)||graph?.edges.find(e=>keyOf(e)===key);
       const unresolved=key==='unresolved' && graph?.unresolved.length?graph.unresolved:null;
@@ -252,7 +275,7 @@ function shape(parent,tag,attrs) {
             el(article,'button',(id===edge.src?'보낸 세션 · ':'받은 세션 · ')+name(id)).onclick=()=>select(id);
           el(article,'h3','요청과 배정 이력 '+edge.history.length+'건');
           for(const r of edge.history) eventRow(r);
-          const ids=edge.history.filter(r=>r.id && r.outcome!=='requested').map(r=>r.id);
+          const ids=edge.history.filter(r=>r.id && !isLocal(r)).map(r=>r.id);
           if(ids.length>1) el(article,'button','이 연결의 기록 모두 숨기기 '+ids.length+'건','jump').onclick=()=>conceal(ids);
         }
       } else if(unresolved) {

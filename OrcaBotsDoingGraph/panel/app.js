@@ -2,13 +2,14 @@
 const $ = id => document.getElementById(id);
 const main = document.querySelector('main'), aside = document.querySelector('aside');
 const svg = $('links'), cards = $('cards'), world = $('world');
-const {project,groupsFor}=GraphModel;
+const {project,groupsFor,withSteps}=GraphModel;
 const renderer=GraphRender.create({cards,svg,aside,article:document.querySelector('article'),select,toggle,menu:showMenu,open:openChat,
-  conceal:ids=>GraphEdit.conceal(ids),reveal:ids=>GraphEdit.reveal(ids),cancel:r=>GraphEdit.cancel(r)});
+  conceal:ids=>GraphEdit.conceal(ids),reveal:ids=>GraphEdit.reveal(ids),cancel:r=>GraphEdit.cancel(r),
+  nudge:r=>GraphEdit.nudge(r),stopWorker:r=>GraphEdit.stopWorker(r),pane:key=>GraphPanes.pane(key)});
 const filters=['state','range','search','hideClosed','hideDeleted','attention'];
 const defaults=()=>({scope:'all',state:'all',range:'all',search:'',hideClosed:false,hideDeleted:false,attention:false,
   foldedResults:new Set(),collapsed:new Set(['home','other','workers']),
-  hidden:new Set(),pins:{wide:new Map(),narrow:new Map()}});
+  hidden:new Set(),pins:{wide:new Map(),narrow:new Map()},draft:[],presets:[]});
 let data,view,selected,paused=false,demo=!window.orca?.plugin,busy=false,failed=false;
 let options=defaults(),width=0,height=0,revision,generation=0;
 let narrow=main.clientWidth<620,zoom=1,x=0,y=0,drag,manualView=false;
@@ -16,10 +17,10 @@ let surface,savedView,saveTimer,groupsKey,initialized=false;
 const preferenceKey=()=>'graph.view.v1.'+(surface||'panel')+(demo?'.demo':'.live');
 
 function preferences() {
-  const {scope,collapsed,hideClosed,hideDeleted,hidden,pins}=options;
+  const {scope,collapsed,hideClosed,hideDeleted,hidden,pins,draft,presets}=options;
   // Bound what is kept: the oldest entries go first.
   const recent=list=>[...list].slice(-1000);
-  return {hidden:recent(hidden),pins:{wide:recent(pins.wide),narrow:recent(pins.narrow)},scope,collapsed:[...collapsed],hideClosed,hideDeleted,view:manualView?{zoom,x,y,narrow}:null};
+  return {draft,presets,hidden:recent(hidden),pins:{wide:recent(pins.wide),narrow:recent(pins.narrow)},scope,collapsed:[...collapsed],hideClosed,hideDeleted,view:manualView?{zoom,x,y,narrow}:null};
 }
 function save() {
   if(!initialized) return;
@@ -32,6 +33,11 @@ function save() {
     } catch { notify('보기 설정을 저장할 수 없습니다.'); }
   },200);
 }
+function readPins(saved) {
+  const read=list=>new Map((Array.isArray(list)?list:[]).filter(p=>Array.isArray(p) && typeof p[0]==='string' &&
+    Array.isArray(p[1]) && p[1].length===2 && p[1].every(Number.isFinite)));
+  return {wide:read(saved?.wide),narrow:read(saved?.narrow)};
+}
 async function restore() {
   const ticket=generation;
   try {
@@ -42,8 +48,10 @@ async function restore() {
     if(Array.isArray(state.collapsed)) options.collapsed=new Set(state.collapsed.filter(id=>typeof id==='string'));
     for(const k of ['hideClosed','hideDeleted']) options[k]=state[k]===true;
     if(Array.isArray(state.hidden)) options.hidden=new Set(state.hidden.filter(id=>typeof id==='string'));
-    for(const k of ['wide','narrow']) if(Array.isArray(state.pins?.[k])) options.pins[k]=new Map(state.pins[k].filter(p=>
-      Array.isArray(p) && typeof p[0]==='string' && Array.isArray(p[1]) && p[1].length===2 && p[1].every(Number.isFinite)));
+    options.pins=readPins(state.pins);
+    if(Array.isArray(state.presets)) options.presets=state.presets.filter(p=>typeof p?.name==='string').slice(0,20);
+    if(Array.isArray(state.draft)) options.draft=state.draft.filter(s=>[s?.src?.botId,s?.src?.sessionId,s?.dst?.botId,s?.dst?.sessionId,
+      s?.subject,s?.body].every(v=>typeof v==='string')).slice(0,10);
     const v=state.view;
     if(v && [v.zoom,v.x,v.y].every(Number.isFinite) && v.zoom>=.1 && v.zoom<=2.5 && v.narrow===narrow) savedView=v;
   } catch { /* Storage may be disabled in an offline file preview. */ }
@@ -218,9 +226,13 @@ for(const key of filters) {
   if(key==='attention') input.onclick=()=>{options.attention=!options.attention;applyFilters();};
   else input.oninput=()=>{options[key]=input.type==='checkbox'?input.checked:input.value;applyFilters();};
 }
-$('reset').onclick=()=>{options={...defaults(),collapsed:options.collapsed,hidden:options.hidden,pins:options.pins};applyFilters();};
+$('reset').onclick=()=>{
+  const {collapsed,hidden,pins,draft,presets}=options;
+  options={...defaults(),collapsed,hidden,pins,draft,presets};
+  applyFilters();
+};
 $('unresolved').onclick=()=>select('unresolved');
-$('hidden').onclick=()=>select('hidden');
+for(const key of ['hidden','track','stale','layouts']) $(key).onclick=()=>select(key);
 $('close').onclick=()=>select(null);
 document.onkeydown=e=>{
   if(!menu.hidden && (e.key==='Escape'||e.key==='Tab')) {closeMenu(true);return;}
@@ -247,7 +259,7 @@ function arrange() {
 function render(reset=false) {
   document.body.classList.toggle('narrow',narrow);
   const now=Date.now();
-  view=project(data,options,now);
+  view=project(withSteps(data,options.draft),options,now);
   arrange();
   const shown=[...view.visible.values()];
   const active=shown.filter(n=>n.state==='working').length;
@@ -260,6 +272,7 @@ function render(reset=false) {
   $('unresolved').textContent='경로 미확인 '+view.unresolved.length+'건';
   $('hidden').hidden=!view.hidden.length;
   $('hidden').textContent='숨긴 기록 '+view.hidden.length+'건';
+  GraphPanes.counts();
   GraphEdit.refresh();
   selected=reset?null:selected;
   renderer.details(selected);
@@ -350,7 +363,8 @@ $('refresh').onclick=()=>update(true);
 $('mode').onclick=()=>{
   generation++;busy=false;paused=false;demo=!demo;options=defaults();data=view=null;selected=null;
   initialized=manualView=failed=false;revision=groupsKey=savedView=undefined;
-  renderer.clear();closeMenu();GraphEdit.reset();
+  renderer.clear();closeMenu();GraphEdit.reset();GraphPanes.clear();
+  for(const key of ['hidden','track','stale']) $(key).hidden=true;
   $('scope').replaceChildren();$('summary').textContent='';$('empty').hidden=false;
   $('unresolved').hidden=$('warning').hidden=true;
   $('empty').textContent='세션을 불러오는 중…';

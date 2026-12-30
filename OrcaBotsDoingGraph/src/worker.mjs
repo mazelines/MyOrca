@@ -84,7 +84,7 @@ export function buildGraph(bots, agents, records) {
   for (const r of requests) {
     const event={id:r.id,at:r.at,kind:r.kind,subject:display(r.subject),outcome:r.outcome};
     if(r.missingMessage) event.missingMessage=true;
-    if(r.canceling) event.canceling=true;
+    for(const flag of ['canceling','silent','nudged']) if(r[flag]) event[flag]=true;
     const src=ensure(r.src,r.sender)?.id, dst=ensure(r.dst,r.recipient)?.id;
     if (!src || !dst) {
       unresolved.push({...event,src,dst,
@@ -118,7 +118,8 @@ export function buildGraph(bots, agents, records) {
     }
   }
   for(const edge of edges.values()) edge.history.sort((a,b)=>stamp(b.at)-stamp(a.at));
-  return {nodes:[...nodes.values()],edges:[...edges.values()],unresolved,
+  const roles=bots.filter(b=>b.specialty).map(b=>({id:b.id,specialty:display(b.specialty)}));
+  return {nodes:[...nodes.values()],edges:[...edges.values()],unresolved,roles,
     groups:groups.map(({id,name})=>({id,name:display(name)})),warnings,timestamp:Date.now()};
 }
 
@@ -140,7 +141,7 @@ export function createSnapshot({invoke=call, read=localRecords, avatars=refreshA
       records.rosterIncomplete=true;
       records.warnings.push('봇 목록 일부 누락');
     }
-    const bots=roster.bots.map(({id,name,agent,chats})=>({id,name,agent,count:chats?.count,home:chats?.home}));
+    const bots=roster.bots.map(({id,name,agent,chats,specialty})=>({id,name,agent,specialty,count:chats?.count,home:chats?.home}));
     const ids=new Set(bots.map(b=>b.id));
     for(const id of chats.keys()) if(!ids.has(id)) chats.delete(id);
     let cursor=0, failed=0;
@@ -172,6 +173,14 @@ export function createSnapshot({invoke=call, read=localRecords, avatars=refreshA
 }
 export const snapshot=createSnapshot();
 
+async function openPanel(invoke) {
+  const {plugins}=await invoke('plugin','list');
+  const graph=plugins.find(p=>p.status==='running' &&
+    ['jplee.bots-doing-graph','local.bots-doing-graph'].includes(p.pluginKey));
+  if(!graph) throw Error('graph unavailable');
+  await invoke('plugin','open',graph.pluginKey,'--panel','flow');
+}
+
 export async function focusBot(botId, invoke=call, surface='panel',sessionId) {
   try {
     const {bots}=await invoke('bot','list');
@@ -191,11 +200,7 @@ export async function focusBot(botId, invoke=call, surface='panel',sessionId) {
   // sidebar that initiated the shortcut, without stealing focus from chat.
   if(surface==='panel') {
     try {
-      const {plugins}=await invoke('plugin','list');
-      const graph=plugins.find(p=>p.status==='running' &&
-        ['jplee.bots-doing-graph','local.bots-doing-graph'].includes(p.pluginKey));
-      if(!graph) throw Error('graph unavailable');
-      await invoke('plugin','open',graph.pluginKey,'--panel','flow');
+      await openPanel(invoke);
     } catch {
       return {error:'채팅을 열었지만 Doing Graph 패널을 복원하지 못했습니다.'};
     }
@@ -205,6 +210,7 @@ export async function focusBot(botId, invoke=call, surface='panel',sessionId) {
 
 // Cache the last complete result, not the last client's response. Revisions
 // include warnings but exclude the clock, and are valid across worker restarts.
+/** @param {(force?: boolean) => Promise<any>} load */
 export function createResponder(load=snapshot, now=Date.now) {
   let cache, pending;
   return async function respond(input={}) {
@@ -237,13 +243,39 @@ export function createResponder(load=snapshot, now=Date.now) {
   };
 }
 
-let handlers=[];
+let handlers=[], timer;
 export default function activate(orca) {
-  const delegator=createDelegator({invoke:call,send,read:localRecords});
-  const respond=createResponder(createSnapshot({read:()=>delegator.overlay(localRecords())}));
+  const host=(name,input)=>{orca.host.call(name,input).catch(()=>{ /* Cosmetic, or refused by the person. */ });};
+  let shown;
+  const delegator=createDelegator({invoke:call,send,read:localRecords,store:orca.storage,
+    notify:(title,body)=>host('notifications.show',{title,body}),
+    status({active,attention,flow}) {
+      const text=[flow && '흐름 '+flow.join('/'),active && '지시 '+active,attention && '확인 '+attention].filter(Boolean).join(' · ');
+      if(text===shown) return;
+      shown=text;
+      host('statusBar.update',{id:'delegation',text:text || 'Doing Graph',tone:attention?'warning':'neutral',visible:!!text});
+    }});
+  const load=createSnapshot({read:()=>delegator.overlay(localRecords())});
+  const respond=createResponder(async force=>{
+    await delegator.load();
+    const graph=await load(force);
+    void delegator.tick();
+    return {...graph,tracking:delegator.tracking()};
+  });
+  // The status bar item keeps this worker alive while the panel is closed.
+  // A tick with nothing to follow reads no local data.
+  timer=setInterval(()=>delegator.tick(),10000);
+  timer.unref?.();
+  void delegator.tick();
   handlers=[
     orca.panels.handle('graph.delegate',delegator.delegate),
+    orca.panels.handle('graph.retry',delegator.retry),
+    orca.panels.handle('graph.dismiss',delegator.dismiss),
     orca.panels.handle('graph.cancel',delegator.cancel),
+    orca.panels.handle('graph.nudge',delegator.nudge),
+    orca.panels.handle('graph.stopWorker',delegator.stopWorker),
+    orca.panels.handle('graph.flow',delegator.control),
+    orca.commands.register('open-graph',()=>openPanel(call)),
     orca.panels.handle('graph.focusBot',(input,{panel})=>focusBot(input?.botId,call,panel.surface,input?.sessionId)),
     orca.panels.handle('graph.avatar',getAvatar),
     orca.panels.handle('graph.surface',(_, {panel})=>({surface:panel.surface})),
@@ -251,6 +283,7 @@ export default function activate(orca) {
   ];
 }
 export function deactivate() {
+  clearInterval(timer);
   for(const handler of handlers) handler.dispose();
   handlers=[];
 }

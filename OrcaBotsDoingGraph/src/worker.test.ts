@@ -254,18 +254,18 @@ test('panel projection strips free text, sensitive-looking metadata and extra CL
 
 import {createDelegator} from './delegate.mjs';
 
-function delegation({groups=[],requests=[],warnings=[],agents=[],chats={},send}:any={}) {
-  const sent:string[][]=[], records={groups,requests,items:[],workers:[],warnings};
+function delegation({groups=[],requests=[],warnings=[],agents=[],workers=[],chats={},send,store,wait}:any={}) {
+  const sent:string[][]=[], notes:string[]=[], records={groups,requests,items:[],workers,warnings};
   const clock={now:Date.parse('2026-05-01T00:00:10.500Z')};
-  const api=createDelegator({now:()=>clock.now,read:()=>records,
+  const api=createDelegator({now:()=>clock.now,read:()=>records,store,notify:(title:string)=>notes.push(title),
     send:async(...args:string[])=>{sent.push(args);return send?.();},
-    invoke:async(...args:string[])=>args[0]==='agent'?{agents}:args[1]==='list'?
+    invoke:async(...args:string[])=>args[1]==='wait'?wait():args[0]==='agent'?{agents}:args[1]==='list'?
       {bots:[{id:'a',name:'A'},{id:'b',name:'B" --x `y`'}]}:
       {chats:chats[args[3]] || [{id:args[3]+'1',home:true},{id:args[3]+'2'},{id:args[3]+'3',closed:true}]}});
   let n=0;
   const input=(more={})=>({operation:'operation-'+n++,src:{botId:'a',sessionId:'a1'},dst:{botId:'b',sessionId:'b1'},
     kind:'handoff',subject:'Fix it',body:'line one\nline "two"',...more});
-  return {api,sent,records,clock,input};
+  return {api,sent,notes,records,clock,input,chats};
 }
 
 test('delegation instructs the source chat once and never sends in its name',async()=>{
@@ -307,7 +307,7 @@ test('only a proven refusal may be resent; an uncertain delivery still shows its
   const b=await lost.api.delegate(lost.input());
   assert.equal(b.uncertain,true);
   assert.equal(b.error.includes('SECRET'),false);
-  assert.equal(lost.api.overlay(lost.records).requests.length,1);
+  assert.equal(lost.api.overlay(lost.records).requests[0].outcome,'uncertain');
 });
 
 test('each real request replaces one instruction, older requests do not, and instructions expire',async()=>{
@@ -341,4 +341,119 @@ test('cancel asks the receiver to settle a pending request and steers only a run
   assert.equal(api.overlay(records).requests[0].canceling,true);
   requests[0].outcome='answered';
   assert.equal(api.overlay(records).requests[0].canceling,undefined);
+});
+
+const pass=()=>new Promise(resolve=>setTimeout(resolve,5));
+const operation=(()=>{let n=0;return ()=>'follow-up-'+n++;})();
+
+test('an ended turn without a request is reported once and may be repeated or dismissed',async()=>{
+  const chats:any={};
+  const d=delegation({chats,send:()=>({requestId:'r1'}),wait:()=>({status:'done',outcome:'success'})});
+  await d.api.delegate(d.input());
+  const stage=()=>d.api.tracking().intents[0]?.stage;
+  const step=async(ms:number)=>{d.clock.now+=ms;await d.api.tick();};
+  await step(10000);
+  assert.equal(stage(),'requested');
+  const id=d.api.tracking().intents[0].id;
+  assert.equal(typeof (await d.api.retry({id,operation:operation()})).error,'string');
+  await step(31000);await step(31000);
+  assert.equal(stage(),'missed');
+  assert.equal(d.notes.length,1);
+  assert.deepEqual(await d.api.retry({id,operation:operation()}),{ok:true});
+  assert.equal(d.sent.length,2);
+  assert.match(d.sent[1][3],/line one/);
+  assert.equal(d.api.tracking().intents.length,1);
+  assert.equal(JSON.stringify(d.api.tracking()).includes('line one'),false);
+  await d.api.dismiss({id:d.api.tracking().intents[0].id,operation:operation()});
+  assert.equal(d.api.tracking().intents.length,0);
+});
+
+test('an uncertain delivery is settled by its marker in the source chat',async()=>{
+  const chats:any={};
+  const d=delegation({chats,send:()=>{throw Error('timeout');}});
+  await d.api.delegate(d.input());
+  const marker=d.sent[0][3].match(/#(\w{8})\]/)![1];
+  const asked=(text:string,state:string)=>chats.a=[{id:'a1',home:true,lastAsked:text,lastTurn:{state}}];
+  const stage=()=>d.api.tracking().intents[0].stage;
+  asked('other','settled');
+  d.clock.now+=130000;await d.api.tick();
+  assert.equal(stage(),'absent');
+  const e=delegation({chats,send:()=>{throw Error('timeout');}});
+  await e.api.delegate(e.input());
+  asked('[Doing Graph #'+e.sent[0][3].match(/#(\w{8})\]/)![1]+'] ...','running');
+  e.clock.now+=130000;await e.api.tick();
+  assert.equal(e.api.tracking().intents[0].stage,'requested');
+  assert.equal(marker.length,8);
+});
+
+test('a flow sends each step only after its predecessor is answered, then finishes',async()=>{
+  const d=delegation();
+  const at=(bot:string,n=1)=>({botId:bot,sessionId:bot+n});
+  const steps=[{src:at('b'),dst:at('a',2),kind:'handoff',subject:'second',body:'x'},
+    {src:at('a'),dst:at('b'),kind:'handoff',subject:'first',body:'x'}];
+  const control=(action:string,more={})=>d.api.control({action,operation:operation(),...more});
+  assert.match((await control('start',{steps:[...steps,{...steps[0],dst:at('a')}]})).error,/순환/);
+  assert.equal(typeof (await control('start',{steps:Array(11).fill(steps[1])})).error,'string');
+  assert.equal(d.sent.length,0);
+  assert.deepEqual(await control('start',{steps}),{ok:true});
+  await pass();await d.api.tick();
+  assert.equal(d.sent.length,1);
+  assert.match(d.sent[0][3],/제목: first/);
+  assert.equal(typeof (await control('start',{steps})).error,'string');
+  d.records.requests.push({id:'m1',src:'a1',dst:'b1',kind:'handoff',outcome:'pending',at:'2026-05-01 00:00:11'});
+  await d.api.tick();await d.api.tick();
+  assert.equal(d.sent.length,1);
+  d.records.requests[0].outcome='answered';
+  await d.api.tick();
+  assert.equal(d.sent.length,2);
+  assert.match(d.sent[1][3],/제목: second/);
+  assert.match(d.sent[1][3],/앞 단계/);
+  d.records.requests.push({id:'m2',src:'b1',dst:'a2',kind:'handoff',outcome:'unanswered',at:'2026-05-01 00:00:12'});
+  await d.api.tick();
+  assert.equal(d.api.tracking().flow!.status,'paused');
+  d.clock.now+=60000;
+  await d.api.tick();
+  assert.equal(d.sent.length,2);
+  assert.deepEqual(await control('skip'),{ok:true});
+  await pass();await d.api.tick();
+  assert.equal(d.api.tracking().flow!.status,'done');
+});
+
+test('a restart pauses a flow and never repeats a step caught while sending',async()=>{
+  let kept:any={intents:[],canceling:[],nudged:[],flow:{id:'f',status:'running',at:1,resumed:1,steps:[
+    {src:{botId:'a',sessionId:'a1'},dst:{botId:'b',sessionId:'b1'},kind:'handoff',subject:'s',body:'x',state:'sending'}]}};
+  const store={get:async()=>structuredClone(kept),set:async(_:string,value:any)=>{kept=value;}};
+  const d=delegation({store});
+  await d.api.tick();
+  assert.equal(d.sent.length,0);
+  const flow=d.api.tracking().flow!;
+  assert.deepEqual([flow.status,flow.steps[0].state],['paused','failed']);
+  await d.api.control({action:'stop',operation:operation()});
+  assert.equal(kept.flow.status,'stopped');
+});
+
+test('an unreadable request table never marks an instruction as missed or repeats a step',async()=>{
+  const d=delegation({send:()=>({requestId:'r1'}),wait:()=>({status:'done'})});
+  await d.api.delegate(d.input());
+  d.records.warnings.push('요청 조회 실패 · 스키마 확인');
+  for(let i=0;i<4;i++) {d.clock.now+=31000;await d.api.tick();}
+  assert.equal(d.api.tracking().intents[0].stage,'requested');
+});
+
+test('nudges are limited, silent cancellations may repeat, and only live workers stop',async()=>{
+  const requests=[{id:'msg_1',src:'a1',dst:'b1',recipient:'b',outcome:'pending'},{id:'msg_2',src:'a1',dst:'b1',recipient:'b',outcome:'pending'}];
+  const d=delegation({requests,workers:[{id:'ctx_1',status:'dispatched'},{id:'ctx_2',status:'completed'}]});
+  const run=(name:'nudge'|'cancel'|'stopWorker',id:string)=>d.api[name]({id,operation:operation()});
+  assert.deepEqual(await run('nudge','msg_1'),{ok:true});
+  assert.match((await run('nudge','msg_1')).error,/1시간/);
+  assert.deepEqual(await run('cancel','msg_2'),{ok:true});
+  assert.equal(typeof (await run('cancel','msg_2')).error,'string');
+  assert.equal(typeof (await run('nudge','msg_2')).error,'string');
+  d.clock.now+=900000;
+  assert.equal(d.api.overlay(d.records).requests[1].silent,true);
+  assert.deepEqual(await run('cancel','msg_2'),{ok:true});
+  assert.equal(d.sent.length,3);
+  assert.equal(typeof (await run('stopWorker','ctx_2')).error,'string');
+  assert.deepEqual(await run('stopWorker','ctx_1'),{ok:true});
+  assert.deepEqual(d.sent[3],['orchestration','worker-stop','--dispatch','ctx_1']);
 });

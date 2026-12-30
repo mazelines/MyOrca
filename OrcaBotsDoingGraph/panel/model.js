@@ -3,7 +3,7 @@ const GraphModel=(()=>{
   const HOUR=3600000;
   const labels={
     working:'처리 중',waiting:'입력 대기',blocked:'차단됨',done:'턴 완료',stopped:'턴 중단',unknown:'상태 미확인',
-    requested:'위임 지시됨',pending:'응답 대기',stale:'오래된 응답 대기',answered:'응답 완료',unanswered:'미응답 종료',
+    requested:'위임 지시됨',uncertain:'전송 미확인',absent:'도착 흔적 없음',missed:'위임되지 않음',draft:'흐름 초안',queued:'흐름 대기',pending:'응답 대기',stale:'오래된 응답 대기',answered:'응답 완료',unanswered:'미응답 종료',
     posted:'게시 완료',dropped:'전달 중단',status:'상태 보고',question:'질문',handoff:'위임',
     planned:'예정',needs_you:'확인 필요',canceled:'취소',in_progress:'진행 중',
     dispatch:'워커 배정',dispatched:'배정됨',completed:'배정 완료',failed:'배정 실패',abandoned:'배정 중단'
@@ -29,7 +29,8 @@ const GraphModel=(()=>{
     const old=edge.history.filter(r=>stale(r,now)).length;
     const latest=edge.history[0]?.outcome;
     const mode=old?'stale':pending?'pending':
-      latest==='requested'?'requested':
+      ['requested','draft','queued'].includes(latest)?'requested':
+      ['uncertain','absent','missed'].includes(latest)?'missed':
       ['answered','posted','completed'].includes(latest)?'done':
       ['unanswered','dropped','failed','abandoned','canceled'].includes(latest)?'stopped':'unknown';
     return {...edge,pending,old,mode};
@@ -44,7 +45,7 @@ const GraphModel=(()=>{
   // search or the other group is folded.
   function project(data,options,now) {
     const {scope,range,state,attention,hideClosed,hideDeleted,search,collapsed}=options;
-    const hidden=[], concealed=options.hidden;
+    const staleList=[], hidden=[], concealed=options.hidden;
     const start=boundary(range,now);
     const inRange=value=>range==='all' || (time(value)>=start && time(value)<=now);
     const groups=groupsFor(data);
@@ -68,6 +69,7 @@ const GraphModel=(()=>{
         return false;
       });
       if(!history.length) continue;
+      for(const r of history) if(r.id && stale(r,now)) staleList.push({...r,src:e.src,dst:e.dst});
       const edge=summarize({...e,history},now);
       edges.push(edge);
       a.related.push(edge);
@@ -84,6 +86,7 @@ const GraphModel=(()=>{
         receiver.pending++;
         if(stale(r,now)) receiver.old++;
       }
+      if(r.id && stale(r,now)) staleList.push(r);
       if(attention&&!stale(r,now)) continue;
       if(state!=='all' && ![r.src,r.dst].some(id=>index.get(id)?.state===state)) continue;
       if(scope!=='all' && ![r.src,r.dst].some(id=>index.has(id)&&groupOf(index.get(id))===scope)) continue;
@@ -125,7 +128,8 @@ const GraphModel=(()=>{
       e.history.sort((a,b)=>time(b.at)-time(a.at));
       bundles.set(key,summarize(e,now));
     }
-    return {now,index,visible,sections,bundles,edges,unresolved,hidden};
+    staleList.sort((a,b)=>time(a.at)-time(b.at));
+    return {stale:staleList,now,index,visible,sections,bundles,edges,unresolved,hidden};
   }
   const canDelegate=n=>!!n && !!n.botId && !n.deleted && !n.closed && !n.worker;
   /** Why Orca would refuse this pair, or '' when it can be delegated. */
@@ -135,5 +139,32 @@ const GraphModel=(()=>{
     if(a.group!==b.group) return '그룹 채팅 안팎을 넘어 위임할 수 없습니다. 같은 그룹이나 홈 채팅끼리 연결하세요.';
     return '';
   }
-  return {canDelegate,refusal,time,stale,boundary,summarize,label,groupOf,keyOf,groupsFor,project};
+  /** Where a link between two cards can really go. Orca keeps group chats
+   * apart, so a link across that border falls back to the bots' home chats. */
+  function resolve(a,b,index) {
+    const why=refusal(a,b);
+    if(!why) return {from:a,to:b};
+    if(!canDelegate(a) || !canDelegate(b) || a.botId===b.botId || a.group===b.group) return {why};
+    const home=n=>n.group?[...index.values()].find(h=>h.botId===n.botId && h.home && !h.group && canDelegate(h)):n;
+    const from=home(a), to=home(b);
+    return from && to && !refusal(from,to)?{from,to,rerouted:true}:{why};
+  }
+  /** Records this plugin made up; Orca has no request behind them. */
+  const isLocal=r=>['requested','uncertain','absent','missed','draft','queued'].includes(r.outcome);
+  /** Show planned flow steps as wires without touching the fetched data. */
+  function withSteps(data,draft) {
+    const flow=data.tracking?.flow;
+    const extra=draft.map((s,i)=>({src:s.src.sessionId,dst:s.dst.sessionId,id:'draft:'+i,kind:s.kind,subject:s.subject,at:s.at,outcome:'draft'}));
+    if(['running','paused'].includes(flow?.status)) flow.steps.forEach((s,i)=>{
+      if(['waiting','sending'].includes(s.state)) extra.push({...s,id:'queued:'+i,at:flow.at,outcome:'queued'});
+    });
+    if(!extra.length) return data;
+    const edges=new Map(data.edges.map(e=>[keyOf(e),e]));
+    for(const {src,dst,id,kind,subject,at,outcome} of extra) {
+      const key=keyOf({src,dst}), old=edges.get(key);
+      edges.set(key,{src,dst,history:[{id,kind,subject,at,outcome},...old?.history||[]]});
+    }
+    return {...data,edges:[...edges.values()]};
+  }
+  return {resolve,isLocal,withSteps,canDelegate,refusal,time,stale,boundary,summarize,label,groupOf,keyOf,groupsFor,project};
 })();

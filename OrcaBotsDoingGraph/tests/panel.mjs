@@ -42,7 +42,7 @@ async function frame(t,{width=1220,initialFailure=false,surface='panel',demo=fal
         window.calls.push({name,input});
         if(name==='graph.surface') return {surface};
         if(name==='graph.focusBot') return {ok:true};
-        if(name==='graph.delegate' || name==='graph.cancel') return window.reply || {ok:true};
+        if(!['graph.snapshot','graph.avatar'].includes(name)) return window.reply || {ok:true};
         if(window.fail) throw Error('FORBIDDEN');
         if(input.revision===graph.revision) return {unchanged:true,timestamp:window.tick,revision:graph.revision};
         return structuredClone(graph);
@@ -376,4 +376,129 @@ test('demo delegation only changes the demo graph',async t=>{
   await p.fill('#composerSubject','Demo');await p.fill('#composerBody','Demo');
   await p.click('#composerSend');
   assert.equal(await count(p,'.edge'),before+1);
+});
+
+// Bots a and c share a group and have homes; b works in another group.
+async function team(t,options) {
+  const p=await frame(t,options);
+  await p.evaluate(()=>{
+    const g=window.graph;
+    g.nodes[2].deleted=false;
+    for(const id of ['a','b','c']) g.nodes.push({id:id+'-home',botId:id,name:'Bot '+id,title:'Home',home:true,state:'done',updated:window.tick,items:[]});
+    g.roles=[{id:'b',specialty:'서버와 데이터베이스 개발'},{id:'c',specialty:'화면 디자인과 아이콘 제작'}];
+    g.revision='team';
+  });
+  await poll(p);
+  return p;
+}
+const sent=(page,name)=>page.evaluate(name=>window.calls.filter(c=>c.name===name).map(c=>c.input),name);
+
+test('a link across groups falls back to both home chats and says so',async t=>{
+  const p=await team(t);
+  await drag(p,await middle(p,card('a')+' .port.right'),await middle(p,card('b')));
+  assert.match(await text(p,'#composerNote'),/홈 채팅으로 보냅니다/);
+  await p.fill('#composerSubject','Task');await p.fill('#composerBody','Do it');
+  await p.click('#composerSend');
+  await p.waitForFunction(()=>!document.getElementById('composer').open);
+  const [input]=await sent(p,'graph.delegate');
+  assert.deepEqual([input.src.sessionId,input.dst.sessionId],['a-home','b-home']);
+});
+
+test('recommendations follow roles, and templates never overwrite typed text',async t=>{
+  const p=await team(t);
+  await p.locator(card('a')).press('Shift+F10');
+  await p.click('#adviseBot');
+  await p.fill('#composerSubject','데이터베이스 서버를 점검');
+  assert.match(await text(p,'#advice button'),/^Bot b/);
+  await p.fill('#composerSubject','아이콘을 제작');
+  await p.click('#advice button');
+  assert.equal(await text(p,'#composerTitle'),'Bot a → Bot c');
+  await p.fill('#composerBody','typed');
+  await p.selectOption('#template','0');
+  assert.equal(await p.inputValue('#composerBody'),'typed');
+  await p.click('#saveTemplate');
+  await p.waitForFunction(()=>[...document.querySelectorAll('#template option')].some(o=>o.textContent.startsWith('아이콘을 제작')));
+  await p.fill('#composerBody','');
+  await p.selectOption('#template','4');
+  assert.equal(await p.inputValue('#composerBody'),'typed');
+  await p.click('#dropTemplate');
+  await p.waitForFunction(()=>document.querySelectorAll('#template option').length===5);
+});
+
+test('flow steps draw as drafts, refuse cycles, survive reload and start only when confirmed',async t=>{
+  const p=await team(t);
+  const add=async(from,to)=>{
+    await p.locator(card(from)).press('Shift+F10');
+    await p.click('#linkBot');await p.locator(card(to)).press('Enter');
+    await p.fill('#composerSubject',from+to);await p.fill('#composerBody','x');
+    await p.click('#composerFlow');
+  };
+  await add('a','c');
+  assert.equal(await count(p,'.edge[data-mode=requested]'),1);
+  await add('c','a');
+  assert.match(await text(p,'#composerError'),/순환/);
+  await p.click('#composerCancel');
+  await p.waitForFunction(()=>Object.values(localStorage).some(v=>JSON.parse(v).draft?.length));
+  await p.click('#track');
+  await p.getByRole('button',{name:'흐름 실행'}).click();
+  assert.equal((await sent(p,'graph.flow')).length,0);
+  await p.click('#confirmYes');
+  await p.waitForFunction(()=>!options.draft.length);
+  const [input]=await sent(p,'graph.flow');
+  assert.deepEqual([input.action,input.steps.length,input.steps[0].subject],['start',1,'ac']);
+});
+
+test('tracking lists failed instructions and a paused flow with their actions',async t=>{
+  const p=await team(t);
+  await p.evaluate(()=>{
+    window.graph.tracking={intents:[{id:'intent:1',src:'a',dst:'c',kind:'handoff',subject:'Lost',stage:'missed',at:window.tick}],
+      flow:{id:'f',status:'paused',note:'stopped',at:window.tick,steps:[{src:'a',dst:'c',kind:'handoff',subject:'One',state:'failed',note:'no reply'}]}};
+    window.graph.revision='tracked';
+  });
+  await poll(p);
+  assert.match(await text(p,'#track'),/확인 2/);
+  await p.click('#track');
+  await p.getByRole('button',{name:'다시 지시'}).click();
+  await p.waitForFunction(()=>window.calls.some(c=>c.name==='graph.retry' && c.input.id==='intent:1'));
+  await p.getByRole('button',{name:'이어서 실행'}).click();
+  assert.match(await text(p,'#confirmText'),/중복/);
+  await p.click('#confirmYes');
+  await p.waitForFunction(()=>window.calls.some(c=>c.name==='graph.flow' && c.input.action==='resume'));
+});
+
+test('old requests are picked and nudged together after one confirmation; live workers can stop',async t=>{
+  const p=await team(t);
+  await p.evaluate(()=>{
+    window.tick+=2;
+    window.graph.edges[1].history=[{id:'old2',kind:'handoff',subject:'Old two',outcome:'pending',at:window.tick-3*86400000}];
+    window.graph.edges[2].history=[{id:'ctx_1',kind:'dispatch',outcome:'dispatched',at:window.tick}];
+    window.graph.revision='stale';
+  });
+  await poll(p);
+  await p.click('#stale');
+  await p.getByLabel('모두 선택').check();
+  await p.getByRole('button',{name:'재촉',exact:true}).click();
+  assert.match(await text(p,'#confirmText'),/2개 채팅에 메시지 2건/);
+  await p.click('#confirmYes');
+  await p.waitForFunction(()=>window.calls.filter(c=>c.name==='graph.nudge').length===2);
+  assert.deepEqual((await sent(p,'graph.nudge')).map(i=>i.id).sort(),['m0','old2']);
+  await p.waitForFunction(()=>/2건 전송/.test(document.getElementById('notice').textContent));
+  await p.evaluate(()=>select(GraphModel.keyOf(window.graph.edges[2])));
+  await p.getByRole('button',{name:'워커 중지'}).click();
+  await p.click('#confirmYes');
+  await p.waitForFunction(()=>window.calls.some(c=>c.name==='graph.stopWorker' && c.input.id==='ctx_1'));
+});
+
+test('layout presets restore card positions and folded groups',async t=>{
+  const p=await frame(t);
+  const start=await place(p,'a');
+  await p.locator(card('a')).press('Alt+Shift+ArrowDown');
+  const moved=await place(p,'a');
+  await p.click('#layouts');
+  await p.getByLabel('프리셋 이름').fill('Mine');
+  await p.keyboard.press('Enter');
+  await p.click('#arrange');
+  assert.deepEqual(await place(p,'a'),start);
+  await p.getByRole('button',{name:'적용'}).click();
+  assert.deepEqual(await place(p,'a'),moved);
 });

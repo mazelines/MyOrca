@@ -178,7 +178,7 @@ html.light{
 article p .row{justify-content:flex-start;margin-top:7px}
 article p .row button{width:auto;padding:3px 9px;border:1px solid var(--line);border-radius:4px;font-size:12px}
 button:disabled{opacity:.5;cursor:default}
-#linkBot,#unpin{display:flex;justify-content:space-between;width:100%;border:0;padding:8px 9px;margin-bottom:4px}
+#linkBot,#adviseBot,#unpin{display:flex;justify-content:space-between;width:100%;border:0;padding:8px 9px;margin-bottom:4px}
 dialog{width:440px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:auto;padding:16px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:7px;overflow-wrap:anywhere}
 dialog::backdrop{background:#0008}
 dialog h2{margin-top:0}
@@ -187,3 +187,14 @@ dialog label{display:block;margin-bottom:10px}
 dialog input,dialog textarea,dialog select{display:block;width:100%;margin-top:3px;padding:7px 9px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;resize:vertical}
 #composerError{color:var(--error)}
 #composerSend,#confirmYes{background:#1767a7;color:white}
+
+#strip button.alert{color:var(--error);border-color:var(--error)}
+#advice{display:flex;flex-wrap:wrap;gap:6px;margin:-3px 0 10px;color:var(--muted);font-size:12px}
+#advice small{width:100%}
+#advice button{padding:3px 9px;font-size:12px}
+#advice button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+dialog .row+.row{margin-top:10px}
+article>.row{justify-content:flex-start;margin:8px 0}
+article>.row button{width:auto;padding:4px 10px;border:1px solid var(--line);border-radius:4px}
+article>input{width:100%;margin-top:8px;padding:7px 9px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px}
+.pick{display:flex;gap:7px;align-items:flex-start;cursor:pointer}
