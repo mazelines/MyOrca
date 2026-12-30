@@ -116,3 +116,138 @@ test('missing home never opens a different chat', async () => {
   assert.equal(typeof result.error,'string');
   assert.equal(calls.length,2);
 });
+
+
+test('damaged avatar retries after five minutes, on change and on converter failure',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'doing-graph-avatar-'));
+  const dir=join(root,'member');
+  try {
+    await mkdir(dir);
+    await writeFile(join(dir,'bot.json'),JSON.stringify({id:'x',avatar:'upload:test'}));
+    await writeFile(join(dir,'avatar.png'),'corrupt');
+    let count=0;
+    const load=(now:number)=>refreshAvatars(new Set(['x']),root,async()=>{
+      count++;
+      if(count===2) throw Error('converter');
+      return [count===1?'-':'iVBORfixed'];
+    },now);
+    assert.deepEqual(await load(0),{});
+    assert.deepEqual(await load(299999),{});
+    assert.equal(count,1);
+    assert.deepEqual(await load(300000),{});
+    assert.deepEqual(await load(300001),{});
+    assert.equal(count,2);
+    await writeFile(join(dir,'avatar.png'),'fixed version');
+    const {x:version}=await load(300002);
+    assert.equal(count,3);
+    assert.equal(getAvatar({botId:'x',version}).url,'data:image/png;base64,iVBORfixed');
+  } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('exact jump includes closed sessions and never substitutes the home chat',async()=>{
+  const calls:string[][]=[];
+  const invoke=async(...args:string[])=>{
+    calls.push(args);
+    return {bots:[{id:'a'}],chats:[{id:'home',home:true},{id:'group',closed:true}]};
+  };
+  assert.deepEqual(await worker.focusBot('a',invoke,'editor','group'),{ok:true});
+  assert.deepEqual(calls[1],['bot','chats','--bot','a','--all']);
+  assert.deepEqual(calls[2],['bot','chats','open','group','--bot','a','--focus']);
+  calls.length=0;
+  assert.equal(typeof (await worker.focusBot('a',invoke,'editor','missing')).error,'string');
+  assert.equal(calls.length,2);
+});
+
+test('unknown state, closed chat and deleted bot are independent',()=>{
+  const records={groups:[],items:[{botId:'gone',sessionId:'b'},{sessionId:'c'}],requests:[],warnings:[]};
+  const bots=[{id:'a',sessions:[{id:'old',closed:true},{id:'open'}]}];
+  const {nodes}=worker.buildGraph(bots,[],records);
+  assert.deepEqual(nodes.map(n=>n.deleted),[false,false,true,false]);
+  assert.deepEqual(nodes.map(n=>n.closed),[true,false,false,false]);
+  assert.equal(nodes[1].state,'unknown');
+  assert.equal(worker.buildGraph(bots,[],{...records,rosterIncomplete:true}).nodes[2].deleted,false);
+});
+
+test('stagger chat metadata, refresh agent states immediately and invalidate on chat count or force',async()=>{
+  let now=0,count=1,lookups=0,fail=false;
+  const invoke=async(...args:string[])=>{
+    if(args[0]==='agent') return {agents:[{orcaSessionId:'b',state:now?'blocked':'working',lastAssistantMessage:'FORBIDDEN'}]};
+    if(args[1]==='list') return {bots:['a','b','c'].map(id=>({id,chats:{count:id==='b'?count:1}}))};
+    assert.equal(args.at(-1),'--all');
+    lookups++;
+    if(fail) throw Error('FORBIDDEN');
+    return {chats:[{id:args[3],lastSaid:'FORBIDDEN',lastAsked:'FORBIDDEN'}]};
+  };
+  const load=worker.createSnapshot({invoke,now:()=>now,avatars:async()=>({}),read:()=>({
+    groups:[],items:[],requests:[],workers:[],warnings:[]})});
+  assert.equal(JSON.stringify(await load()).includes('FORBIDDEN'),false);
+  assert.equal(lookups,3);
+  now=8000;
+  assert.equal((await load()).nodes[1].state,'blocked');
+  assert.equal(lookups,4);
+  count++;
+  await load();
+  assert.equal(lookups,5);
+  await load(true);
+  assert.equal(lookups,8);
+  fail=true;
+  const partial=await load(true);
+  assert.equal(partial.nodes.length,3);
+  assert.equal(partial.warnings.length,1);
+  fail=false;
+  assert.equal((await load()).warnings.length,0);
+});
+
+test('revision replies are per client, deduplicate loads, change with warnings and recover after failure',async()=>{
+  let now=0,calls=0,fail=false;
+  const warnings:string[]=[];
+  const respond=worker.createResponder(async()=>{
+    calls++;
+    if(fail) throw Error('FORBIDDEN');
+    return {timestamp:now,nodes:[{id:'a'}],warnings:[...warnings],avatars:{},edges:[],groups:[],unresolved:[]};
+  },()=>now);
+  const [a,b]=await Promise.all([respond({}),respond({})]);
+  assert.equal(calls,1);
+  assert.deepEqual(a,b);
+  now=8000;
+  const tiny=await respond({revision:a.revision});
+  assert.equal(tiny.unchanged,true);
+  assert.equal('nodes' in tiny,false);
+  assert.equal(tiny.timestamp,now);
+  assert.deepEqual((await respond({})).nodes,a.nodes);
+  warnings.push('warning');
+  now+=8000;
+  const changed=await respond({revision:a.revision});
+  assert.equal(changed.revision===a.revision,false);
+  fail=true;
+  now+=8000;
+  assert.equal(JSON.stringify(await respond({})).includes('FORBIDDEN'),false);
+  fail=false;
+  assert.deepEqual((await respond({})).nodes,a.nodes);
+});
+
+test('large snapshots round trip below the frame response limit',async()=>{
+  const payload='한글🌍'.repeat(140000);
+  const respond=worker.createResponder(async()=>({timestamp:1,nodes:[payload],warnings:[],avatars:{},edges:[],groups:[],unresolved:[]}));
+  const first=await respond({});
+  let body=first.chunk;
+  for(let part=1;part<first.parts;part++) {
+    const result=await respond({part,revision:first.revision});
+    assert.equal(Buffer.byteLength(JSON.stringify(result))<1048576,true);
+    body+=result.chunk;
+  }
+  assert.equal(JSON.parse(body).nodes[0]===payload,true);
+});
+
+
+test('panel projection strips free text, sensitive-looking metadata and extra CLI fields',()=>{
+  const bots=[{id:'a',name:'A',sessions:[{id:'a1',title:'password=FORBIDDEN',lastAsked:'FORBIDDEN'}]}];
+  const graph=worker.buildGraph(bots,[{orcaSessionId:'b1',title:'FORBIDDEN'}],{
+    items:[{sessionId:'a1',title:'task',description:'FORBIDDEN',links:[{kind:'file',display:'safe.ts',ref:'FORBIDDEN'}]}],
+    requests:[{src:'a1',dst:'b1',subject:'token=FORBIDDEN',body:'FORBIDDEN',kind:'handoff',outcome:'pending'}],
+    groups:[],warnings:[]
+  });
+  assert.equal(JSON.stringify(graph).includes('FORBIDDEN'),false);
+  assert.equal(graph.nodes[0].items[0].links[0].display,'safe.ts');
+  assert.equal(graph.edges[0].history[0].subject,'민감 정보 숨김');
+});

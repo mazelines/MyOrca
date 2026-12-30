@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {readdir, readFile, lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -38,7 +39,7 @@ async function thumbnails(paths) {
   return rows.length===paths.length ? rows : [];
 }
 
-export async function refreshAvatars(ids, root=join(homedir(),'.orca','bots'), convert=thumbnails) {
+export async function refreshAvatars(ids, root=join(homedir(),'.orca','bots'), convert=thumbnails, now=Date.now()) {
   const changes=[], seen=new Set();
   const dirs=await readdir(root,{withFileTypes:true});
   await Promise.all(dirs.filter(d=>d.isDirectory()).map(async dir=>{
@@ -51,24 +52,27 @@ export async function refreshAvatars(ids, root=join(homedir(),'.orca','bots'), c
       const path=join(base,'avatar.png');
       const stat=await lstat(path);
       if(!stat.isFile()||stat.size>16*1024*1024) return;
-      const version=avatar+'-'+stat.mtimeMs+'-'+stat.size;
+      const version=createHash('sha256').update(avatar+'-'+stat.mtimeMs+'-'+stat.size).digest('hex');
       seen.add(id);
-      if(cache.get(id)?.version!==version) changes.push({id,path,version});
+      const old=cache.get(id);
+      if(old?.version!==version || old.retryAt<=now) changes.push({id,path,version});
     } catch { /* Deleted, inaccessible or unconfigured bot. */ }
   }));
   for(const id of cache.keys()) if(!seen.has(id)) cache.delete(id);
   for(let offset=0;offset<changes.length;offset+=24) {
     const batch=changes.slice(offset,offset+24);
-    const rows=await convert(batch.map(c=>c.path));
+    let rows;
+    try { rows=await convert(batch.map(c=>c.path)); }
+    catch { rows=[]; }
     batch.forEach(({id,version},i)=>{
       if(rows[i]?.startsWith('iVBOR')) cache.set(id,{version,url:'data:image/png;base64,'+rows[i]});
-      else cache.delete(id);
+      else cache.set(id,{version,retryAt:now+5*60_000});
     });
   }
-  return Object.fromEntries([...cache].map(([id,entry])=>[id,entry.version]));
+  return Object.fromEntries([...cache].filter(([,entry])=>entry.url).map(([id,entry])=>[id,entry.version]));
 }
 
 export function getAvatar(input) {
   const entry=cache.get(input?.botId);
-  return {url:entry && entry.version===input?.version ? entry.url : null};
+  return {url:entry?.url && entry.version===input?.version ? entry.url : null};
 }

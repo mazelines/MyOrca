@@ -1,0 +1,250 @@
+// HTML frames aren't rendered by 'orca plugin check'. These tests load only
+// the local HTML, with a synthetic Orca bridge and a deterministic clock.
+import {createRequire} from 'node:module';
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+const {chromium}=createRequire(import.meta.url)('playwright-core');
+const url=new URL('../panel/index.html',import.meta.url).href;
+let browser;
+before(async()=>{browser=await chromium.launch({headless:true});});
+after(async()=>{await browser?.close();});
+
+const hour=3600000, now=Date.parse('2026-03-08T10:01:00Z');
+function fixture() {
+  const groups=[{id:'g1',name:'Alpha'},{id:'g2',name:'Beta'}];
+  const nodes=['a','b','c','d'].map((id,i)=>({id,botId:id,name:'Bot '+id,title:'session '+id,
+    state:['unknown','working','blocked','done'][i],group:groups[i%2].id,updated:now,
+    closed:id==='d',deleted:id==='c',items:[]}));
+  nodes[0].items=[{number:1,status:'needs_you',updated:now,title:'<script>ignored</script>',
+    reason:'사용자 답변 대기',links:[{kind:'pr',display:'org/repo#123'},{kind:'file',display:'demo.ts'}]}];
+  const edges=[['a','b','pending'],['c','d','posted'],['d','a','dropped']].map(([src,dst,outcome],i)=>({
+    src,dst,history:[{kind:'status',subject:'Request '+i,outcome,at:i?now:now-24*hour+1}]
+  }));
+  return {nodes,edges,groups,unresolved:[{kind:'handoff',at:now,missingMessage:true,outcome:'answered'}],
+    warnings:[],revision:'r1',timestamp:now};
+}
+
+async function frame(t,{width=1220,initialFailure=false,surface='panel',demo=false}={}) {
+  const page=await browser.newPage({viewport:{width,height:880},timezoneId:'America/Los_Angeles'});
+  page.setDefaultTimeout(3500);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  t.after(async()=>{await page.close();assert.deepEqual(errors,[]);});
+  if(!demo) await page.addInitScript(({now,graph,initialFailure,surface})=>{
+    window.tick=now;Date.now=()=>window.tick;
+    window.calls=[];window.graph=graph;window.fail=initialFailure;
+    window.sessionCalls=0;
+    window.orca={
+      document:{session:async()=>{window.sessionCalls++;}},
+      storage:{get:async k=>JSON.parse(localStorage.getItem(k)),
+        set:async (k,v)=>localStorage.setItem(k,JSON.stringify(v))},
+      plugin:{request:async(name,input)=>{
+        window.calls.push({name,input});
+        if(name==='graph.surface') return {surface};
+        if(name==='graph.focusBot') return {ok:true};
+        if(window.fail) throw Error('FORBIDDEN');
+        if(input.revision===graph.revision) return {unchanged:true,timestamp:window.tick,revision:graph.revision};
+        return structuredClone(graph);
+      }}
+    };
+  },{now,graph:fixture(),initialFailure,surface});
+  await page.goto(url);
+  await page.waitForSelector(initialFailure?'#warning':'.card');
+  return page;
+}
+const poll=page=>page.evaluate(()=>update());
+const count=(page,selector)=>page.locator(selector).count();
+const text=(page,selector)=>page.locator(selector).textContent();
+const card=id=>'.card[data-key="'+id+'"]';
+
+test('initial failure retries, recovery preserves zoom, pan and selection, refresh re-requests data',async t=>{
+  const p=await frame(t,{initialFailure:true,surface:'editor'});
+  assert.doesNotMatch(await text(p,'body'),/FORBIDDEN/);
+  await p.evaluate(()=>window.fail=false);
+  await poll(p);
+  assert.equal(await count(p,'.card'),4);
+  assert.equal(await p.evaluate(()=>window.sessionCalls),1);
+  await p.click(card('a'));
+  await p.click('#plus');
+  await p.evaluate(()=>{x+=34;y-=11;transform();window.fail=true;});
+  const transform=()=>p.locator('#world').evaluate(el=>el.style.transform);
+  const before=await transform();
+  await poll(p);
+  assert.equal(await text(p,'#signal'),'연결 끊김');
+  await p.evaluate(()=>window.fail=false);
+  await poll(p);
+  assert.equal(await text(p,'#signal'),'LIVE');
+  assert.equal(await transform(),before);
+  assert.equal(await count(p,card('a')+'.selected'),1);
+  assert.equal(await p.evaluate(()=>window.calls.at(-1).input.revision),undefined);
+  await p.click('#refresh');
+  assert.equal(await p.evaluate(()=>window.calls.at(-1).input.force),true);
+});
+
+test('24-hour boundary reprojects unchanged data and working does not animate an unproven request',async t=>{
+  const p=await frame(t);
+  assert.equal(await count(p,'.edge[data-mode=pending]'),1);
+  assert.equal(await count(p,'animateMotion'),0);
+  await p.locator('.edge').first().press('Space');
+  assert.match(await text(p,'article'),/상태 보고 · 응답 대기/);
+  await p.evaluate(()=>window.tick++);
+  await poll(p);
+  assert.equal(await count(p,'.edge[data-mode=stale]'),1);
+  assert.match(await text(p,'article'),/오래된 응답 대기/);
+  assert.equal(await p.evaluate(()=>window.calls.at(-1).input.revision),'r1');
+  await p.locator('.edge').nth(1).press('Enter');
+  assert.match(await text(p,'article'),/게시 완료/);
+  await p.locator('.edge').nth(2).press('Space');
+  assert.match(await text(p,'article'),/전달 중단/);
+});
+
+test('keyed renders retain DOM identity, keyboard focus and animation on unrelated changes',async t=>{
+  const p=await frame(t);
+  await p.locator(card('b')).focus();
+  await p.evaluate(()=>{
+    window.retained=[document.activeElement,document.activeElement.firstChild,document.querySelector('.wire')];
+    window.graph.revision='r2';
+    window.graph.nodes[0].state='done';
+  });
+  await poll(p);
+  assert.deepEqual(await p.evaluate(()=>window.retained.map(n=>n.isConnected)),[true,true,true]);
+  assert.equal(await p.evaluate(()=>document.activeElement===window.retained[0]),true);
+  assert.match(await text(p,card('a')),/턴 완료/);
+  assert.equal(await p.evaluate(()=>window.sessionCalls),0);
+});
+
+test('attention, search, status, closed and deleted filters remain independent',async t=>{
+  const p=await frame(t);
+  await p.evaluate(()=>window.tick++);
+  await poll(p);
+  await p.click('#attention');
+  assert.equal(await count(p,'.card'),3);
+  await p.selectOption('#state','blocked');
+  assert.equal(await count(p,'.card'),1);
+  await p.check('#hideDeleted');
+  assert.equal(await count(p,'.card'),0);
+  await p.click('#reset');
+  await p.check('#hideClosed');await p.check('#hideDeleted');
+  assert.equal(await count(p,'.card'),2);
+  assert.equal(await count(p,card('a')),1);
+  await p.fill('#search','IGNORED');
+  assert.equal(await count(p,'.card'),1);
+  await p.click(card('a'));
+  assert.match(await text(p,'article'),/확인 필요.*org\/repo#123.*demo.ts/);
+  assert.equal(await count(p,'article script, article a'),0);
+  await p.click('.jump');
+  assert.deepEqual(await p.evaluate(()=>window.calls.at(-1).input),{botId:'a',sessionId:'a'});
+  await p.click('#reset');await p.click('#unresolved');
+  assert.match(await text(p,'article'),/원본 메시지 없음/);
+});
+
+test('collapsed directions aggregate, expand to session history and retain saved view on reload',async t=>{
+  const p=await frame(t);
+  await p.locator('.group button').first().click();
+  await p.locator('.group button').last().click();
+  assert.equal(await count(p,'.edge'),2);
+  assert.equal(await count(p,'.card'),0);
+  await p.locator('.edge').first().press('Space');
+  assert.match(await text(p,'article'),/2 연결 · 2건/);
+  await p.locator('article button').first().click();
+  assert.match(await text(p,'article'),/Request 0/);
+  await p.click('#close');
+  await p.selectOption('#scope','g1');
+  await p.click('#plus');
+  await p.waitForFunction(()=>Object.values(localStorage).some(v=>JSON.parse(v).view));
+  const before=await text(p,'#fit');
+  await p.reload();await p.waitForSelector('.card');
+  assert.equal(await p.inputValue('#scope'),'g1');
+  assert.equal(await text(p,'#fit'),before);
+  await p.selectOption('#scope','all');
+  assert.equal(await count(p,'.group.folded'),2);
+});
+
+test('time filtering uses inclusive local midnight, DST and elapsed hour, excluding future events',async t=>{
+  const p=await frame(t);
+  const result=await p.evaluate(()=>{
+    const start=GraphModel.boundary('today',window.tick);
+    const hour=GraphModel.boundary('hour',window.tick);
+    const history=[start-1,start,hour-1,hour,window.tick,window.tick+1].map(at=>({at,outcome:'answered'}));
+    window.graph.edges=[{src:'a',dst:'b',history}];
+    return [start,hour,GraphModel.time('2026-03-08 08:00:00'),
+      ...['today','hour'].map(range=>GraphModel.project(window.graph,{...defaults(),range},window.tick).edges[0].history.length)];
+  });
+  assert.deepEqual(result,[Date.parse('2026-03-08T08:00:00Z'),now-hour,Date.parse('2026-03-08T08:00:00Z'),4,2]);
+  await p.selectOption('#range','hour');
+  assert.equal(await count(p,'.edge[data-mode=pending]'),0);
+});
+
+test('large layout has no card collisions and uses more than three columns',async t=>{
+  const p=await frame(t);
+  const result=await p.evaluate(()=>{
+    const nodes=Array.from({length:90},(_,i)=>({id:String(i),name:String(i),degree:i}));
+    const {positions}=GraphLayout.layout([{id:'wide',nodes}],false);
+    const values=[...positions.values()];
+    return [new Set(values.map(p=>p.x)).size, new Set(values.map(p=>p.x+','+p.y)).size];
+  });
+  assert.ok(result[0]>3);assert.equal(result[1],90);
+  await p.evaluate(()=>{
+    window.graph.nodes=Array.from({length:90},(_,i)=>({...window.graph.nodes[0],id:String(i)}));
+    window.graph.edges=[];
+    window.graph.revision='large';
+  });
+  await poll(p);
+  await p.click('#fit');
+  const fits=await p.evaluate(()=>{
+    const bounds=document.querySelector('main').getBoundingClientRect();
+    return [...document.querySelectorAll('.card')].every(n=>{
+      const r=n.getBoundingClientRect();
+      return r.left>=bounds.left && r.right<=bounds.right && r.top>=bounds.top && r.bottom<=bounds.bottom;
+    });
+  });
+  assert.equal(fits,true);
+});
+
+test('narrow offline demo, light theme, pause and keyboard menu',async t=>{
+  const p=await frame(t,{width:355,demo:true});
+  await p.evaluate(()=>document.documentElement.classList.add('light'));
+  assert.equal(await p.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+  assert.equal(await p.evaluate(()=>getComputedStyle(document.body).colorScheme),'light');
+  await p.click('#pause');
+  assert.equal(await text(p,'#signal'),'일시정지');
+  await p.locator('.card').first().press('Shift+F10');
+  assert.ok(await p.isVisible('#botMenu'));
+  assert.ok(await p.isDisabled('#goBot'));
+  await p.keyboard.press('Escape');
+  assert.ok(await p.isHidden('#botMenu'));
+});
+
+
+test('pause suppresses polling and mode switches do not resubscribe an editor',async t=>{
+  const p=await frame(t,{surface:'editor'});
+  await p.click('#pause');
+  const calls=await p.evaluate(()=>window.calls.length);
+  await poll(p);
+  assert.equal(await p.evaluate(()=>window.calls.length),calls);
+  await p.click('#pause');
+  await p.click('#mode');
+  assert.equal(await text(p,'#signal'),'DEMO');
+  await p.click('#mode');
+  assert.equal(await text(p,'#signal'),'LIVE');
+  assert.equal(await p.evaluate(()=>window.sessionCalls),1);
+});
+
+test('failed bridge startup allows a demo, then recovers on return to live mode',async t=>{
+  const p=await browser.newPage();
+  t.after(async()=>p.close());
+  await p.addInitScript(graph=>{
+    window.orca={plugin:{request:async name=>{
+      if(!window.ready) throw Error('FORBIDDEN');
+      return name==='graph.surface'?{surface:'panel'}:graph;
+    }}};
+  },fixture());
+  await p.goto(url);
+  await p.waitForSelector('#warning');
+  await p.click('#mode');
+  assert.equal(await text(p,'#signal'),'DEMO');
+  await p.evaluate(()=>window.ready=true);
+  await p.click('#mode');
+  assert.equal(await text(p,'#signal'),'LIVE');
+  assert.equal(await count(p,'.card'),4);
+});
