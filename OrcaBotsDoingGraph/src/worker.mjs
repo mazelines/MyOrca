@@ -208,6 +208,12 @@ export async function focusBot(botId, invoke=call, surface='panel',sessionId) {
   return {ok:true};
 }
 
+/** Orca refuses a panel answer holding `undefined`, even in an optional field.
+ *  Every answer goes through here: a refused one looks like a failed action. */
+export const plain=value=>value===undefined ? null : JSON.parse(JSON.stringify(value));
+/** Say why something failed without copying message text into the log. */
+const report=(what,error)=>console.error(what+' failed: '+String(error?.code || error?.name || 'unknown').slice(0,60));
+
 // Cache the last complete result, not the last client's response. Revisions
 // include warnings but exclude the clock, and are valid across worker restarts.
 /** @param {(force?: boolean) => Promise<any>} load */
@@ -225,14 +231,16 @@ export function createResponder(load=snapshot, now=Date.now) {
         const {timestamp,...payload}=value;
         const body=JSON.stringify(payload);
         const revision=createHash('sha256').update(body).digest('hex');
-        // Orca panel replies are limited to 1 MiB. Keep each JSON-string
-        // chunk small even after escaping or UTF-8 expansion.
-        const parts=Buffer.byteLength(body)>900000 ? body.match(/[\s\S]{1,150000}/g) : null;
-        return {at:now(),timestamp,revision,parts,value};
+        // Orca panel replies are limited to 1 MiB and 10,000 objects. Keep
+        // each JSON-string chunk small even after escaping or UTF-8 expansion.
+        const objects=body.match(/[{[]/g)?.length;
+        const parts=Buffer.byteLength(body)>900000 || objects>9000 ? body.match(/[\s\S]{1,150000}/g) : null;
+        return {at:now(),timestamp,revision,parts,value:JSON.parse(body)};
       }).finally(()=>{pending=null;});
       try { cache=await pending; }
-      catch {
+      catch(error) {
         cache=null;
+        report('graph.snapshot',error);
         return {error:'로컬 Orca CLI에 연결할 수 없습니다. Orca 실행 상태와 설치 경로를 확인하세요.'};
       }
     }
@@ -246,6 +254,10 @@ export function createResponder(load=snapshot, now=Date.now) {
 let handlers=[], timer;
 export default function activate(orca) {
   const host=(name,input)=>{orca.host.call(name,input).catch(()=>{ /* Cosmetic, or refused by the person. */ });};
+  const handle=(name,answer)=>orca.panels.handle(name,async (...args)=>{
+    try { return plain(await answer(...args)); }
+    catch(error) { report(name,error);throw error; }
+  });
   let shown;
   const delegator=createDelegator({invoke:call,send,read:localRecords,store:orca.storage,
     notify:(title,body)=>host('notifications.show',{title,body}),
@@ -268,18 +280,18 @@ export default function activate(orca) {
   timer.unref?.();
   void delegator.tick();
   handlers=[
-    orca.panels.handle('graph.delegate',delegator.delegate),
-    orca.panels.handle('graph.retry',delegator.retry),
-    orca.panels.handle('graph.dismiss',delegator.dismiss),
-    orca.panels.handle('graph.cancel',delegator.cancel),
-    orca.panels.handle('graph.nudge',delegator.nudge),
-    orca.panels.handle('graph.stopWorker',delegator.stopWorker),
-    orca.panels.handle('graph.flow',delegator.control),
+    handle('graph.delegate',delegator.delegate),
+    handle('graph.retry',delegator.retry),
+    handle('graph.dismiss',delegator.dismiss),
+    handle('graph.cancel',delegator.cancel),
+    handle('graph.nudge',delegator.nudge),
+    handle('graph.stopWorker',delegator.stopWorker),
+    handle('graph.flow',delegator.control),
     orca.commands.register('open-graph',()=>openPanel(call)),
-    orca.panels.handle('graph.focusBot',(input,{panel})=>focusBot(input?.botId,call,panel.surface,input?.sessionId)),
-    orca.panels.handle('graph.avatar',getAvatar),
-    orca.panels.handle('graph.surface',(_, {panel})=>({surface:panel.surface})),
-    orca.panels.handle('graph.snapshot',respond)
+    handle('graph.focusBot',(input,{panel})=>focusBot(input?.botId,call,panel.surface,input?.sessionId)),
+    handle('graph.avatar',getAvatar),
+    handle('graph.surface',(_, {panel})=>({surface:panel.surface})),
+    handle('graph.snapshot',respond)
   ];
 }
 export function deactivate() {

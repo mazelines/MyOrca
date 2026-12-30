@@ -342,12 +342,14 @@ async function update(force=false) {
     revision=next.revision;
     failed=false;
     signal();
-  } catch {
+  } catch(error) {
     if(ticket!==generation) return;
     revision=undefined;
     failed=true;
     $('warning').hidden=false;
-    $('warning').textContent='그래프를 갱신하지 못했습니다. Orca 연결을 확인하세요.'+(data?' 마지막 조회 결과를 표시합니다.':'');
+    // Only Orca's own error code: a message could quote conversation text.
+    const code=/^[a-z_]{1,40}$/.test(error?.code)?' ('+error.code+')':'';
+    $('warning').textContent='그래프를 갱신하지 못했습니다. Orca 연결을 확인하세요.'+code+(data?' 마지막 조회 결과를 표시합니다.':'');
     if(!data) $('empty').textContent='새로고침 또는 데모를 선택하세요.';
     signal();
   } finally {

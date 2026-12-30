@@ -272,7 +272,7 @@ const GraphEdit=(()=>{
   }
   /** Report the outcome the worker knows; a lost reply is never a refusal. */
   async function request(name,input) {
-    try { return await window.orca.plugin.request(name,{...input,operation:input.operation||crypto.randomUUID()},{timeoutMs:60000}); }
+    try { return await window.orca.plugin.request(name,JSON.parse(JSON.stringify({...input,operation:input.operation||crypto.randomUUID()})),{timeoutMs:60000}); }
     catch { return {error:'전송 여부를 확인하지 못했습니다. 다시 보내기 전에 해당 봇의 채팅을 확인하세요.',uncertain:true}; }
   }
   function read() {

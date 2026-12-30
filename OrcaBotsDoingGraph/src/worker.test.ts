@@ -226,6 +226,41 @@ test('revision replies are per client, deduplicate loads, change with warnings a
   assert.deepEqual((await respond({})).nodes,a.nodes);
 });
 
+/** What Orca accepts as a panel answer: the test host is more lenient. */
+function strictJson(value:unknown,path='answer'):number {
+  if(value===null || ['string','boolean'].includes(typeof value) || Number.isFinite(value)) return 0;
+  assert.equal(typeof value,'object',path+' is not JSON');
+  return Object.entries(value as object).reduce((n,[k,v])=>n+strictJson(v,path+'.'+k),1);
+}
+test('answers hold only JSON values, which Orca requires',async()=>{
+  const graph=worker.buildGraph([{id:'a',name:'A',sessions:[{id:'a1'}]}],[],{
+    items:[{sessionId:'a1',title:'task'}],requests:[{src:'a1',dst:'x',kind:'handoff',outcome:'pending'}],groups:[],warnings:[]});
+  const respond=worker.createResponder(async()=>({...graph,extra:{reason:undefined}}));
+  strictJson(await respond({}));
+  strictJson(worker.plain({requestId:undefined,intent:{id:'i',links:[undefined]}}));
+  assert.equal(worker.plain(undefined),null);
+});
+test('every panel handler answers through the JSON filter',async()=>{
+  const handlers=new Map<string,Function>(),off={dispose(){}};
+  const orca={host:{call:async()=>({})},storage:{get:async()=>null,set:async()=>{}},commands:{register:()=>off},
+    panels:{handle(name:string,fn:Function){handlers.set(name,fn);return off;}}};
+  worker.default(orca as any);
+  try {
+    assert.equal(await handlers.get('graph.surface')!({}, {panel:{}}).then((r:object)=>'surface' in r),false);
+    for(const name of ['graph.delegate','graph.retry','graph.cancel','graph.nudge','graph.stopWorker'])
+      strictJson(await handlers.get(name)!({}, {panel:{surface:'panel'}}),name);
+  } finally { worker.deactivate(); }
+});
+test('snapshots with too many objects for one answer are split',async()=>{
+  const nodes=Array.from({length:12000},(_,i)=>({id:i}));
+  const respond=worker.createResponder(async()=>({timestamp:1,nodes,warnings:[]}));
+  const first=await respond({});
+  assert.equal(strictJson(first),1);
+  let body=first.chunk;
+  for(let part=1;part<first.parts;part++) body+=(await respond({part,revision:first.revision})).chunk;
+  assert.equal(JSON.parse(body).nodes.length,12000);
+});
+
 test('large snapshots round trip below the frame response limit',async()=>{
   const payload='한글🌍'.repeat(140000);
   const respond=worker.createResponder(async()=>({timestamp:1,nodes:[payload],warnings:[],avatars:{},edges:[],groups:[],unresolved:[]}));
