@@ -251,3 +251,94 @@ test('panel projection strips free text, sensitive-looking metadata and extra CL
   assert.equal(graph.nodes[0].items[0].links[0].display,'safe.ts');
   assert.equal(graph.edges[0].history[0].subject,'민감 정보 숨김');
 });
+
+import {createDelegator} from './delegate.mjs';
+
+function delegation({groups=[],requests=[],warnings=[],agents=[],chats={},send}:any={}) {
+  const sent:string[][]=[], records={groups,requests,items:[],workers:[],warnings};
+  const clock={now:Date.parse('2026-05-01T00:00:10.500Z')};
+  const api=createDelegator({now:()=>clock.now,read:()=>records,
+    send:async(...args:string[])=>{sent.push(args);return send?.();},
+    invoke:async(...args:string[])=>args[0]==='agent'?{agents}:args[1]==='list'?
+      {bots:[{id:'a',name:'A'},{id:'b',name:'B" --x `y`'}]}:
+      {chats:chats[args[3]] || [{id:args[3]+'1',home:true},{id:args[3]+'2'},{id:args[3]+'3',closed:true}]}});
+  let n=0;
+  const input=(more={})=>({operation:'operation-'+n++,src:{botId:'a',sessionId:'a1'},dst:{botId:'b',sessionId:'b1'},
+    kind:'handoff',subject:'Fix it',body:'line one\nline "two"',...more});
+  return {api,sent,records,clock,input};
+}
+
+test('delegation instructs the source chat once and never sends in its name',async()=>{
+  const {api,sent,input}=delegation();
+  const request=input();
+  assert.deepEqual(await Promise.all([api.delegate(request),api.delegate(request)]),[{ok:true},{ok:true}]);
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].slice(0,3),['agent','send','a1']);
+  assert.equal(sent[0].length,4);
+  assert.match(sent[0][3],/--to "bot:b" --type handoff --subject/);
+  assert.match(sent[0][3],/line one\nline "two"/);
+  assert.equal(sent[0][3].includes('`'),false);
+  await api.delegate(input({dst:{botId:'b',sessionId:'b2'},kind:'question'}));
+  assert.match(sent[1][3],/--type question --chat "b2"/);
+});
+
+test('delegation refuses closed, unknown, identical, cross-group and incomplete requests without sending',async()=>{
+  const {api,sent,input,records}=delegation({groups:[{id:'g',members:[{sessionId:'a2'},{sessionId:'b2'}]}]});
+  for(const bad of [{dst:{botId:'b',sessionId:'b3'}},{dst:{botId:'zz',sessionId:'b1'}},{dst:{botId:'a',sessionId:'a1'}},
+    {src:{botId:'a',sessionId:'a2'}},{dst:{botId:'b',sessionId:'b2'}},{src:{botId:'a',sessionId:'--now'}},
+    {body:' '},{kind:'status'},{operation:'x'},{body:'x'.repeat(8001)}])
+    assert.equal(typeof (await api.delegate(input(bad))).error,'string');
+  assert.equal(sent.length,0);
+  await api.delegate(input({src:{botId:'a',sessionId:'a2'},dst:{botId:'b',sessionId:'b2'}}));
+  assert.equal(sent[0][3].includes('--chat'),false);
+  records.warnings.push('그룹 조회 실패 · 스키마 확인');
+  assert.equal(typeof (await api.delegate(input())).error,'string');
+  assert.equal(sent.length,1);
+});
+
+test('only a proven refusal may be resent; an uncertain delivery still shows its instruction',async()=>{
+  const fail=(stdout?:string)=>()=>{throw Object.assign(Error('SECRET'),{stdout});};
+  const refused=delegation({send:fail(JSON.stringify({ok:false,error:{code:'agent_unknown',data:{effectsApplied:false}}}))});
+  const a=await refused.api.delegate(refused.input());
+  assert.equal(a.uncertain,undefined);
+  assert.match(a.error,/agent_unknown/);
+  assert.equal(refused.api.overlay(refused.records).requests.length,0);
+  const lost=delegation({send:fail()});
+  const b=await lost.api.delegate(lost.input());
+  assert.equal(b.uncertain,true);
+  assert.equal(b.error.includes('SECRET'),false);
+  assert.equal(lost.api.overlay(lost.records).requests.length,1);
+});
+
+test('each real request replaces one instruction, older requests do not, and instructions expire',async()=>{
+  const {api,records,input,clock}=delegation();
+  const real=(id:string,at:string)=>({id,src:'a1',dst:'b1',kind:'handoff',outcome:'pending',at});
+  records.requests.push(real('old','2026-05-01 00:00:05'));
+  await api.delegate(input());await api.delegate(input());
+  const requested=()=>api.overlay(records).requests.filter((r:any)=>r.outcome==='requested').length;
+  assert.equal(requested(),2);
+  records.requests.unshift(real('new','2026-05-01 00:00:10'));
+  assert.equal(requested(),1);
+  assert.equal(requested(),1);
+  clock.now+=86400001;
+  assert.equal(requested(),0);
+});
+
+test('cancel asks the receiver to settle a pending request and steers only a running turn',async()=>{
+  const requests=[{id:'msg_1',src:'a1',dst:'b1',sender:'a',recipient:'b',outcome:'pending',subject:'Fix'},
+    {id:'msg_2',dst:'b1',recipient:'b',outcome:'answered'},{id:'msg_3',dst:'b3',recipient:'b',outcome:'pending'},
+    {id:'msg_4',dst:null,recipient:'b',outcome:'pending'}];
+  const {api,sent,records}=delegation({requests,agents:[{orcaSessionId:'b1',state:'working'}]});
+  let n=0;
+  const cancel=(id:string)=>api.cancel({id,operation:'operation-'+n++});
+  for(const id of ['msg_2','msg_3','msg_4','none']) assert.equal(typeof (await cancel(id)).error,'string');
+  assert.equal(sent.length,0);
+  assert.deepEqual(await cancel('msg_1'),{ok:true});
+  assert.equal(sent[0][2],'b1');
+  assert.equal(sent[0][4],'--now');
+  assert.match(sent[0][3],/orchestration reply --id msg_1/);
+  assert.equal(typeof (await cancel('msg_1')).error,'string');
+  assert.equal(api.overlay(records).requests[0].canceling,true);
+  requests[0].outcome='answered';
+  assert.equal(api.overlay(records).requests[0].canceling,undefined);
+});

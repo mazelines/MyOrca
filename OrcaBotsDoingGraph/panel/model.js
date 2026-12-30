@@ -3,7 +3,7 @@ const GraphModel=(()=>{
   const HOUR=3600000;
   const labels={
     working:'처리 중',waiting:'입력 대기',blocked:'차단됨',done:'턴 완료',stopped:'턴 중단',unknown:'상태 미확인',
-    pending:'응답 대기',stale:'오래된 응답 대기',answered:'응답 완료',unanswered:'미응답 종료',
+    requested:'위임 지시됨',pending:'응답 대기',stale:'오래된 응답 대기',answered:'응답 완료',unanswered:'미응답 종료',
     posted:'게시 완료',dropped:'전달 중단',status:'상태 보고',question:'질문',handoff:'위임',
     planned:'예정',needs_you:'확인 필요',canceled:'취소',in_progress:'진행 중',
     dispatch:'워커 배정',dispatched:'배정됨',completed:'배정 완료',failed:'배정 실패',abandoned:'배정 중단'
@@ -29,6 +29,7 @@ const GraphModel=(()=>{
     const old=edge.history.filter(r=>stale(r,now)).length;
     const latest=edge.history[0]?.outcome;
     const mode=old?'stale':pending?'pending':
+      latest==='requested'?'requested':
       ['answered','posted','completed'].includes(latest)?'done':
       ['unanswered','dropped','failed','abandoned','canceled'].includes(latest)?'stopped':'unknown';
     return {...edge,pending,old,mode};
@@ -43,6 +44,7 @@ const GraphModel=(()=>{
   // search or the other group is folded.
   function project(data,options,now) {
     const {scope,range,state,attention,hideClosed,hideDeleted,search,collapsed}=options;
+    const hidden=[], concealed=options.hidden;
     const start=boundary(range,now);
     const inRange=value=>range==='all' || (time(value)>=start && time(value)<=now);
     const groups=groupsFor(data);
@@ -59,7 +61,12 @@ const GraphModel=(()=>{
     for(const e of data.edges) {
       const a=index.get(e.src),b=index.get(e.dst);
       if(!a||!b) continue;
-      const history=e.history.filter(r=>inRange(r.at) || r.ended && inRange(r.ended));
+      const history=e.history.filter(r=>{
+        if(!inRange(r.at) && !(r.ended && inRange(r.ended))) return false;
+        if(!r.id || !concealed?.has(r.id)) return true;
+        hidden.push({...r,src:e.src,dst:e.dst});
+        return false;
+      });
       if(!history.length) continue;
       const edge=summarize({...e,history},now);
       edges.push(edge);
@@ -71,6 +78,7 @@ const GraphModel=(()=>{
     }
     for(const r of data.unresolved||[]) {
       if(!inRange(r.at) || (r.src&&!index.has(r.src)) || (r.dst&&!index.has(r.dst))) continue;
+      if(r.id && concealed?.has(r.id)) {hidden.push(r);continue;}
       const receiver=index.get(r.dst);
       if(receiver && r.outcome==='pending') {
         receiver.pending++;
@@ -117,7 +125,15 @@ const GraphModel=(()=>{
       e.history.sort((a,b)=>time(b.at)-time(a.at));
       bundles.set(key,summarize(e,now));
     }
-    return {now,index,visible,sections,bundles,edges,unresolved};
+    return {now,index,visible,sections,bundles,edges,unresolved,hidden};
   }
-  return {time,stale,boundary,summarize,label,groupOf,keyOf,groupsFor,project};
+  const canDelegate=n=>!!n && !!n.botId && !n.deleted && !n.closed && !n.worker;
+  /** Why Orca would refuse this pair, or '' when it can be delegated. */
+  function refusal(a,b) {
+    if(!canDelegate(a) || !canDelegate(b)) return '종료된 세션, 삭제된 봇, 워커에는 위임할 수 없습니다.';
+    if(a.id===b.id) return '같은 세션에는 위임할 수 없습니다.';
+    if(a.group!==b.group) return '그룹 채팅 안팎을 넘어 위임할 수 없습니다. 같은 그룹이나 홈 채팅끼리 연결하세요.';
+    return '';
+  }
+  return {canDelegate,refusal,time,stale,boundary,summarize,label,groupOf,keyOf,groupsFor,project};
 })();

@@ -18,7 +18,7 @@ function fixture() {
   nodes[0].items=[{number:1,status:'needs_you',updated:now,title:'<script>ignored</script>',
     reason:'사용자 답변 대기',links:[{kind:'pr',display:'org/repo#123'},{kind:'file',display:'demo.ts'}]}];
   const edges=[['a','b','pending'],['c','d','posted'],['d','a','dropped']].map(([src,dst,outcome],i)=>({
-    src,dst,history:[{kind:'status',subject:'Request '+i,outcome,at:i?now:now-24*hour+1}]
+    src,dst,history:[{id:'m'+i,kind:'status',subject:'Request '+i,outcome,at:i?now:now-24*hour+1}]
   }));
   return {nodes,edges,groups,unresolved:[{kind:'handoff',at:now,missingMessage:true,outcome:'answered'}],
     warnings:[],revision:'r1',timestamp:now};
@@ -42,6 +42,7 @@ async function frame(t,{width=1220,initialFailure=false,surface='panel',demo=fal
         window.calls.push({name,input});
         if(name==='graph.surface') return {surface};
         if(name==='graph.focusBot') return {ok:true};
+        if(name==='graph.delegate' || name==='graph.cancel') return window.reply || {ok:true};
         if(window.fail) throw Error('FORBIDDEN');
         if(input.revision===graph.revision) return {unchanged:true,timestamp:window.tick,revision:graph.revision};
         return structuredClone(graph);
@@ -247,4 +248,132 @@ test('failed bridge startup allows a demo, then recovers on return to live mode'
   await p.click('#mode');
   assert.equal(await text(p,'#signal'),'LIVE');
   assert.equal(await count(p,'.card'),4);
+});
+
+const place=(page,id)=>page.locator(card(id)).evaluate(el=>[parseFloat(el.style.left),parseFloat(el.style.top)]);
+async function drag(page,from,to,steps=6) {
+  await page.mouse.move(...from);await page.mouse.down();
+  await page.mouse.move(...to,{steps});await page.mouse.up();
+}
+async function middle(page,selector) {
+  const b=await page.locator(selector).boundingBox();
+  return [b.x+b.width/2,b.y+b.height/2];
+}
+
+test('dragging moves one card and its wires, keeps others, saves, and can be reset and undone',async t=>{
+  const p=await frame(t);
+  const [a,c]=[await place(p,'a'),await place(p,'c')];
+  const wire=await p.locator('.edge .wire').first().getAttribute('d');
+  const [mx,my]=await middle(p,card('a'));
+  const scale=await p.evaluate(()=>zoom);
+  await drag(p,[mx,my],[mx+30,my+200]);
+  const after=await place(p,'a');
+  assert.ok(Math.abs(after[0]-a[0]-30/scale)<=2 && Math.abs(after[1]-a[1]-200/scale)<=2);
+  assert.deepEqual(await place(p,'c'),c);
+  assert.notEqual(await p.locator('.edge .wire').first().getAttribute('d'),wire);
+  assert.equal(await p.isHidden('aside'),true);
+  await p.click(card('a'));
+  assert.equal(await p.isVisible('aside'),true);
+  await p.click('#close');
+  await p.waitForFunction(()=>Object.values(localStorage).some(v=>JSON.parse(v).pins?.wide.length));
+  await p.reload();await p.waitForSelector('.card');
+  assert.deepEqual(await place(p,'a'),after);
+  await p.click('#arrange');
+  assert.deepEqual(await place(p,'a'),a);
+  await p.click('#arrange');
+  assert.deepEqual(await place(p,'a'),after);
+});
+
+test('a dragged card stays in its group, displaces only a covered card, and moves by keyboard',async t=>{
+  const p=await frame(t);
+  const [mx,my]=await middle(p,card('b'));
+  await drag(p,[mx,my],[mx,5]);
+  const inside=await p.evaluate(()=>{
+    const at=layout.positions.get('b'),f=layout.frames.find(f=>f.section.id===at.section);
+    return at.y>=f.y+46 && at.y+118<=f.y+f.height;
+  });
+  assert.equal(inside,true);
+  const overlap=await p.evaluate(()=>{
+    const nodes=Array.from({length:12},(_,i)=>({id:String(i),name:String(i),degree:0}));
+    const run=pins=>GraphLayout.layout([{id:'g',nodes}],false,pins).positions;
+    const before=run(new Map()), spot=before.get('5');
+    const next=run(new Map([['0',[spot.x+20,spot.y+10]]]));
+    const list=[...next.values()];
+    return {moved:nodes.filter(n=>n.id!=='0' && JSON.stringify(before.get(n.id))!==JSON.stringify(next.get(n.id))).length,
+      hit:list.some((a,i)=>list.some((b,j)=>i<j && Math.abs(a.x-b.x)<244 && Math.abs(a.y-b.y)<118))};
+  });
+  assert.equal(overlap.hit,false);
+  assert.ok(overlap.moved<=2);
+  const before=await place(p,'a');
+  await p.locator(card('a')).press('Alt+ArrowRight');
+  assert.equal((await place(p,'a'))[0],before[0]+16);
+});
+
+test('dragging a port to a bot of the same group opens a composer that sends once',async t=>{
+  const p=await frame(t);
+  await p.evaluate(()=>{window.graph.nodes[2].deleted=false;window.graph.revision='r2';});
+  await poll(p);
+  const at=await place(p,'a');
+  await drag(p,await middle(p,card('a')+' .port.right'),await middle(p,card('c')));
+  assert.deepEqual(await place(p,'a'),at);
+  assert.equal(await text(p,'#composerTitle'),'Bot a → Bot c');
+  await p.click('#composerSend');
+  assert.equal(await p.isVisible('#composerError'),true);
+  await p.fill('#composerSubject','Task');await p.fill('#composerBody','Do <b>it</b>');
+  await p.evaluate(()=>window.reply={error:'uncertain',uncertain:true});
+  await p.click('#composerSend');
+  await p.waitForFunction(()=>document.getElementById('composerError').textContent==='uncertain');
+  assert.equal(await p.isDisabled('#composerSend'),true);
+  await p.click('#composerCancel');
+  await p.evaluate(()=>window.reply=null);
+  // The keyboard route: menu, then Enter on the receiver.
+  await p.locator(card('a')).press('Shift+F10');
+  await p.click('#linkBot');
+  await p.locator(card('c')).press('Enter');
+  await p.fill('#composerSubject','Task');await p.fill('#composerBody','Do it');
+  await p.click('#composerSend');
+  await p.waitForFunction(()=>!document.getElementById('composer').open);
+  const sent=await p.evaluate(()=>window.calls.filter(c=>c.name==='graph.delegate').map(c=>c.input));
+  assert.equal(sent.length,2);
+  assert.notEqual(sent[0].operation,sent[1].operation);
+  assert.deepEqual([sent[1].src,sent[1].dst,sent[1].kind],[{botId:'a',sessionId:'a'},{botId:'c',sessionId:'c'},'handoff']);
+});
+
+test('refused receivers and Escape never open the composer',async t=>{
+  const p=await frame(t);
+  await drag(p,await middle(p,card('a')+' .port.right'),await middle(p,card('b')));
+  assert.equal(await p.locator('#composer').evaluate(d=>d.open),false);
+  assert.match(await text(p,'#notice'),/그룹 채팅 안팎/);
+  assert.equal(await count(p,card('d')+' .port'),0);
+  await p.locator(card('a')).press('Shift+F10');
+  await p.click('#linkBot');
+  assert.equal(await p.isVisible('#linkHint'),true);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.isHidden('#linkHint'),true);
+  await p.click(card('b'));
+  assert.equal(await p.isVisible('aside'),true);
+});
+
+test('records hide locally and return; cancelling asks first',async t=>{
+  const p=await frame(t);
+  await p.locator('.edge[data-mode=pending]').press('Enter');
+  await p.getByRole('button',{name:'위임 취소 요청'}).click();
+  assert.equal(await p.evaluate(()=>window.calls.some(c=>c.name==='graph.cancel')),false);
+  await p.click('#confirmYes');
+  await p.waitForFunction(()=>window.calls.some(c=>c.name==='graph.cancel' && c.input.id==='m0'));
+  await p.getByRole('button',{name:'그래프에서 숨기기'}).click();
+  assert.equal(await count(p,'.edge'),2);
+  await p.click('#hidden');
+  await p.getByRole('button',{name:'다시 표시',exact:true}).click();
+  assert.equal(await count(p,'.edge'),3);
+  assert.equal(await p.isHidden('#hidden'),true);
+});
+
+test('demo delegation only changes the demo graph',async t=>{
+  const p=await frame(t,{demo:true});
+  const before=await count(p,'.edge');
+  await drag(p,await middle(p,card('1')+' .port.left'),await middle(p,card('2')));
+  await p.fill('#composerSubject','Demo');await p.fill('#composerBody','Demo');
+  await p.click('#composerSend');
+  assert.equal(await count(p,'.edge'),before+1);
 });

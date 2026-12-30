@@ -1,8 +1,8 @@
 "use strict";
 const GraphRender=(()=>{
-  const {label,time,stale,keyOf}=GraphModel;
+  const {label,time,stale,keyOf,canDelegate}=GraphModel;
   const colors={working:'var(--run)',pending:'var(--wait)',waiting:'var(--wait)',blocked:'var(--error)',
-    done:'var(--done)',stopped:'var(--error)',stale:'var(--old)',unknown:'var(--muted)'};
+    done:'var(--done)',stopped:'var(--error)',stale:'var(--old)',requested:'var(--accent)',unknown:'var(--muted)'};
   const date=t=>Number.isFinite(time(t))?new Date(time(t)).toLocaleString('ko-KR',
     {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'시간 미확인';
 const el = (parent,tag,text,cls) => {
@@ -34,7 +34,7 @@ function shape(parent,tag,attrs) {
   const disposition=n=>n.closed?' · 종료됨':n.deleted?' · 삭제 추정':n.worker?' · '+label(n.dispatch):'';
   const attention=n=>n.needs?'확인 필요 '+n.needs:n.old?'오래된 대기 '+n.old:n.pending?'응답 대기 '+n.pending:'';
 
-  function create({cards,svg,aside,article,select,toggle,menu,open}) {
+  function create({cards,svg,aside,article,select,toggle,menu,open,conceal,reveal,cancel}) {
     const frames=new Map(),buttons=new Map(),wires=new Map(),pictures=new Map();
     let graph,data,detailKey;
     function portrait(parent,n) {
@@ -87,7 +87,7 @@ function shape(parent,tag,attrs) {
       const {done,total}=progress(n.items);
       const note=attention(n);
       const signature=JSON.stringify([n.name,n.title,n.group,n.provider,n.state,n.botId,data.avatars?.[n.botId],
-        disposition(n),done,total,note,n.needs,n.old]);
+        disposition(n),done,total,note,n.needs,n.old,canDelegate(n)]);
       let entry=buttons.get(n.id);
       if(!entry) {
         const node=el(cards,'button',null,'card');
@@ -121,6 +121,8 @@ function shape(parent,tag,attrs) {
       else if(n.provider) el(state,'em',n.provider);
       const foot=el(btn,'span',total?'작업 '+done+'/'+total:'등록 작업 없음','bottom');
       if(total) Object.assign(el(foot,'progress'),{max:total,value:done});
+      if(canDelegate(n)) for(const side of ['left','right'])
+        el(btn,'span',null,'port '+side).title='다른 봇으로 끌어 위임하기';
     }
     const name=id=>graph.index.get(id)?.name || graph.sections.find(s=>s.key===id)?.name || '미확인';
     function wire(e,layout) {
@@ -149,7 +151,7 @@ function shape(parent,tag,attrs) {
       shape(g,'path',{d:path,fill:'none',stroke:'transparent','stroke-width':15});
       const line=shape(g,'path',{d:path,fill:'none',stroke:color,'stroke-width':merged?3.5:2.5,
         opacity:e.mode==='done'?.77:1,class:'wire','stroke-linejoin':'round',
-        'stroke-dasharray':e.pending?'6 5':'none'});
+        'stroke-dasharray':e.pending?'6 5':e.mode==='requested'?'2 5':'none'});
       const len=line.getTotalLength();
       const p=line.getPointAtLength(len*.62),q=line.getPointAtLength(len*.62+1);
       shape(g,'path',{d:'M-8 -7 L0 0 -8 7 7 0Z',fill:color,
@@ -178,13 +180,26 @@ function shape(parent,tag,attrs) {
       for(const e of view.bundles.values()) wire(e,layout);
     }
 
-    function eventRow(r,unresolved=false) {
+    function eventRow(r,unresolved=false,hidden=false) {
       const old=stale(r,graph.now);
       const p=el(article,'p',r.subject || label(r.kind));
       if(unresolved) el(p,'small',(r.sender||name(r.src))+' → '+(r.recipient||name(r.dst)));
       el(p,'small',label(r.kind)+' · '+label(old?'stale':r.outcome)+' · '+date(r.at),old?'alert':'');
       if(r.missingMessage) el(p,'small','원본 메시지 없음');
       if(r.ended) el(p,'small','종료 '+date(r.ended));
+      if(r.outcome==='requested') el(p,'small','보내는 봇이 지시를 받았습니다. 실제 위임이 기록되면 바뀝니다.');
+      if(!r.id || r.outcome==='requested') return;
+      const row=el(p,'span',null,'row');
+      if(hidden) {
+        el(row,'button','다시 표시').onclick=()=>reveal([r.id]);
+        return;
+      }
+      if(r.outcome==='pending') {
+        const stop=el(row,'button',r.canceling?'취소 요청됨':'위임 취소 요청');
+        stop.disabled=!!r.canceling || !window.orca?.plugin || data.demo;
+        stop.onclick=()=>cancel(r);
+      }
+      el(row,'button','그래프에서 숨기기').onclick=()=>conceal([r.id]);
     }
     function details(key) {
       for(const map of [buttons,wires]) for(const [id,{node}] of map)
@@ -192,13 +207,14 @@ function shape(parent,tag,attrs) {
       const node=graph?.index.get(key);
       const edge=graph?.bundles.get(key)||graph?.edges.find(e=>keyOf(e)===key);
       const unresolved=key==='unresolved' && graph?.unresolved.length?graph.unresolved:null;
-      const signature=JSON.stringify([key,node,data?.avatars?.[node?.botId],edge,unresolved,
+      const hidden=key==='hidden' && graph?.hidden.length?graph.hidden:null;
+      const signature=JSON.stringify([hidden,key,node,data?.avatars?.[node?.botId],edge,unresolved,
         unresolved?.map(r=>stale(r,graph.now)),edge?.members?.map(e=>[name(e.src),name(e.dst)]),
         edge&&[name(edge.src),name(edge.dst)],node?.related.map(e=>[name(e.src),name(e.dst)])]);
       if(detailKey===signature) return;
       detailKey=signature;
       article.replaceChildren();
-      aside.hidden=!node&&!edge&&!unresolved;
+      aside.hidden=!node&&!edge&&!unresolved&&!hidden;
       if(node) {
         portrait(article,node);
         el(article,'h2',node.name);
@@ -236,11 +252,18 @@ function shape(parent,tag,attrs) {
             el(article,'button',(id===edge.src?'보낸 세션 · ':'받은 세션 · ')+name(id)).onclick=()=>select(id);
           el(article,'h3','요청과 배정 이력 '+edge.history.length+'건');
           for(const r of edge.history) eventRow(r);
+          const ids=edge.history.filter(r=>r.id && r.outcome!=='requested').map(r=>r.id);
+          if(ids.length>1) el(article,'button','이 연결의 기록 모두 숨기기 '+ids.length+'건','jump').onclick=()=>conceal(ids);
         }
       } else if(unresolved) {
         el(article,'h2','경로 미확인 '+unresolved.length+'건');
         el(article,'small','한쪽 또는 양쪽 세션을 확인할 수 없어 선으로 표시하지 않습니다.');
         for(const r of unresolved) eventRow(r,true);
+      } else if(hidden) {
+        el(article,'h2','숨긴 기록 '+hidden.length+'건');
+        el(article,'small','이 그래프에서만 숨겼습니다. Orca의 요청은 그대로입니다.');
+        el(article,'button','모두 다시 표시','jump').onclick=()=>reveal(hidden.map(r=>r.id));
+        for(const r of hidden) eventRow(r,true,true);
       }
     }
     function clear() {

@@ -4,18 +4,22 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { refreshAvatars, getAvatar } from './avatars.mjs';
 import { readRecords } from './records.mjs';
+import { createDelegator } from './delegate.mjs';
 
 const execute = promisify(execFile);
 const env = process.env;
 const cli = env.ORCA_CLI_COMMAND || join(env.LOCALAPPDATA || '', 'Programs','orca','resources','bin','orca.exe');
 
-async function call(...args) {
+async function run(timeout, args) {
   const {stdout} = await execute(cli, [...args,'--environment','local','--json'],
-    {windowsHide:true, timeout:4500, maxBuffer:8*1024*1024});
+    {windowsHide:true, timeout, maxBuffer:8*1024*1024});
   const result = JSON.parse(stdout);
   if (!result.ok) throw Error('Orca CLI');
   return result.result;
 }
+const call=(...args)=>run(4500,args);
+// Killing a send early leaves its delivery unknown, so give it longer.
+const send=(...args)=>run(15000,args);
 
 // Even metadata can be pasted from a command. Suppress credential-like
 // labels as a whole, and never use an agent's prompt-derived title as fallback.
@@ -25,6 +29,9 @@ function display(value) {
     return '민감 정보 숨김';
   return value;
 }
+
+// SQLite text is UTC without an offset; accepted instructions carry a number.
+const stamp=t=>typeof t==='number'?t:Date.parse(String(t).replace(' ','T')+'Z') || Date.parse(t) || 0;
 
 export function sessionState(chat, agent) {
   if (agent?.state) return agent.state;
@@ -75,8 +82,9 @@ export function buildGraph(bots, agents, records) {
     edge.history.push(event);
   }
   for (const r of requests) {
-    const event={at:r.at,kind:r.kind,subject:display(r.subject),outcome:r.outcome};
+    const event={id:r.id,at:r.at,kind:r.kind,subject:display(r.subject),outcome:r.outcome};
     if(r.missingMessage) event.missingMessage=true;
+    if(r.canceling) event.canceling=true;
     const src=ensure(r.src,r.sender)?.id, dst=ensure(r.dst,r.recipient)?.id;
     if (!src || !dst) {
       unresolved.push({...event,src,dst,
@@ -105,11 +113,11 @@ export function buildGraph(bots, agents, records) {
         child.state=live.get(w.dst)?.state ||
           ({completed:'done',failed:'stopped',canceled:'stopped'})[w.status] || 'unknown';
       }
-      connect(id,w.dst,{kind:'dispatch',outcome:w.status,at:w.at,ended:w.ended});
+      connect(id,w.dst,{id:w.id,kind:'dispatch',outcome:w.status,at:w.at,ended:w.ended});
       queue.push(w.dst);
     }
   }
-  for(const edge of edges.values()) edge.history.sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  for(const edge of edges.values()) edge.history.sort((a,b)=>stamp(b.at)-stamp(a.at));
   return {nodes:[...nodes.values()],edges:[...edges.values()],unresolved,
     groups:groups.map(({id,name})=>({id,name:display(name)})),warnings,timestamp:Date.now()};
 }
@@ -231,11 +239,15 @@ export function createResponder(load=snapshot, now=Date.now) {
 
 let handlers=[];
 export default function activate(orca) {
+  const delegator=createDelegator({invoke:call,send,read:localRecords});
+  const respond=createResponder(createSnapshot({read:()=>delegator.overlay(localRecords())}));
   handlers=[
+    orca.panels.handle('graph.delegate',delegator.delegate),
+    orca.panels.handle('graph.cancel',delegator.cancel),
     orca.panels.handle('graph.focusBot',(input,{panel})=>focusBot(input?.botId,call,panel.surface,input?.sessionId)),
     orca.panels.handle('graph.avatar',getAvatar),
     orca.panels.handle('graph.surface',(_, {panel})=>({surface:panel.surface})),
-    orca.panels.handle('graph.snapshot',createResponder(createSnapshot()))
+    orca.panels.handle('graph.snapshot',respond)
   ];
 }
 export function deactivate() {

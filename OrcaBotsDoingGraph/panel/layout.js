@@ -1,18 +1,26 @@
 "use strict";
 const GraphLayout=(()=>{
-  const CARD=244, GAP=80, ROW=164, PAD=56;
-  function layout(sections,narrow) {
+  const CARD=244, HEIGHT=118, GAP=80, ROW=164, PAD=56, LIMIT=6000;
+  const titleOf=narrow=>narrow?60:46;
+  /** Keep a dragged card inside its group's frame, below the title. */
+  function clamp(x,y,narrow) {
+    return [Math.round(Math.min(narrow?PAD*2-12:LIMIT,Math.max(12,x))),
+      Math.round(Math.min(LIMIT,Math.max(titleOf(narrow)+10,y)))];
+  }
+  // `pins` holds card positions the person chose, relative to the frame, so
+  // that a group moving up or down carries its cards along.
+  function layout(sections,narrow,pins=new Map()) {
     // A shared grid keeps vertical routing lanes clear across rows and groups.
     const largest=Math.max(1,...sections.filter(s=>!s.folded).map(s=>s.nodes.length));
     const columns=narrow?1:Math.max(2,Math.min(7,Math.ceil(Math.sqrt(largest*1.35))));
-    const width=PAD*2+columns*(CARD+GAP)-GAP;
+    let width=PAD*2+columns*(CARD+GAP)-GAP;
     const positions=new Map(),frames=[];
     let y=0;
     for(const section of sections) {
       const nodes=[...section.nodes].sort((a,b)=>b.degree-a.degree || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-      const title=narrow?60:46;
+      const title=titleOf(narrow);
       const rows=Math.ceil(nodes.length/columns);
-      const height=section.folded?title:title+rows*ROW;
+      let height=section.folded?title:title+rows*ROW;
       const frame={section,y,height,width};
       frames.push(frame);
       if(section.folded) positions.set(section.key,{x:PAD,y:y+height/2,w:width-2*PAD,folded:true});
@@ -27,12 +35,38 @@ const GraphLayout=(()=>{
           }
         }
         if(!narrow) slots.sort((a,b)=>a.rank-b.rank);
+        const place=(n,x,dy)=>{
+          positions.set(n.id,{x,y:y+dy,w:CARD,section:section.id});
+          width=Math.max(width,x+CARD+PAD);
+          height=Math.max(height,dy+HEIGHT+28);
+        };
+        const taken=[];
+        for(const n of nodes) if(pins.has(n.id)) {
+          const at=clamp(...pins.get(n.id),narrow);
+          taken.push(at);place(n,...at);
+        }
+        const at=({row,c})=>[PAD+c*(CARD+GAP),title+22+row*ROW];
+        const free=slot=>{
+          const [x,dy]=at(slot);
+          return !taken.some(([a,b])=>Math.abs(a-x)<CARD && Math.abs(b-dy)<HEIGHT);
+        };
+        // Only a card whose own slot is covered moves; the others stay put.
+        const displaced=[], used=new Set();
         nodes.forEach((n,i)=>{
-          const {row,c}=slots[i];
-          positions.set(n.id,{x:PAD+c*(CARD+GAP),y:y+title+22+row*ROW,w:CARD,section:section.id});
+          if(pins.has(n.id)) return;
+          if(free(slots[i])) {used.add(i);place(n,...at(slots[i]));}
+          else displaced.push(n);
         });
+        for(let i=0;displaced.length;i++) {
+          const slot=slots[i] || {row:rows+Math.floor((i-slots.length)/columns),c:(i-slots.length)%columns};
+          if(!used.has(i) && free(slot)) place(displaced.shift(),...at(slot));
+        }
       }
       y+=height+18;
+    }
+    for(const frame of frames) {
+      frame.width=width;
+      if(frame.section.folded) positions.get(frame.section.key).w=width-2*PAD;
     }
     return {positions,frames,width,height:Math.max(0,y-18)};
   }
@@ -64,5 +98,5 @@ const GraphLayout=(()=>{
     }
     return 'M '+start+' '+ay+' h '+side*30+' V '+(a.y-12+lane)+' H '+(end-side*30)+' V '+by+' H '+end;
   }
-  return {layout,route};
+  return {layout,route,clamp};
 })();

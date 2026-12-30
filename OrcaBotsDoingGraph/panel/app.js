@@ -3,10 +3,12 @@ const $ = id => document.getElementById(id);
 const main = document.querySelector('main'), aside = document.querySelector('aside');
 const svg = $('links'), cards = $('cards'), world = $('world');
 const {project,groupsFor}=GraphModel;
-const renderer=GraphRender.create({cards,svg,aside,article:document.querySelector('article'),select,toggle,menu:showMenu,open:openChat});
+const renderer=GraphRender.create({cards,svg,aside,article:document.querySelector('article'),select,toggle,menu:showMenu,open:openChat,
+  conceal:ids=>GraphEdit.conceal(ids),reveal:ids=>GraphEdit.reveal(ids),cancel:r=>GraphEdit.cancel(r)});
 const filters=['state','range','search','hideClosed','hideDeleted','attention'];
 const defaults=()=>({scope:'all',state:'all',range:'all',search:'',hideClosed:false,hideDeleted:false,attention:false,
-  foldedResults:new Set(),collapsed:new Set(['home','other','workers'])});
+  foldedResults:new Set(),collapsed:new Set(['home','other','workers']),
+  hidden:new Set(),pins:{wide:new Map(),narrow:new Map()}});
 let data,view,selected,paused=false,demo=!window.orca?.plugin,busy=false,failed=false;
 let options=defaults(),width=0,height=0,revision,generation=0;
 let narrow=main.clientWidth<620,zoom=1,x=0,y=0,drag,manualView=false;
@@ -14,8 +16,10 @@ let surface,savedView,saveTimer,groupsKey,initialized=false;
 const preferenceKey=()=>'graph.view.v1.'+(surface||'panel')+(demo?'.demo':'.live');
 
 function preferences() {
-  const {scope,collapsed,hideClosed,hideDeleted}=options;
-  return {scope,collapsed:[...collapsed],hideClosed,hideDeleted,view:manualView?{zoom,x,y,narrow}:null};
+  const {scope,collapsed,hideClosed,hideDeleted,hidden,pins}=options;
+  // Bound what is kept: the oldest entries go first.
+  const recent=list=>[...list].slice(-1000);
+  return {hidden:recent(hidden),pins:{wide:recent(pins.wide),narrow:recent(pins.narrow)},scope,collapsed:[...collapsed],hideClosed,hideDeleted,view:manualView?{zoom,x,y,narrow}:null};
 }
 function save() {
   if(!initialized) return;
@@ -37,6 +41,9 @@ async function restore() {
     if(typeof state.scope==='string') options.scope=state.scope;
     if(Array.isArray(state.collapsed)) options.collapsed=new Set(state.collapsed.filter(id=>typeof id==='string'));
     for(const k of ['hideClosed','hideDeleted']) options[k]=state[k]===true;
+    if(Array.isArray(state.hidden)) options.hidden=new Set(state.hidden.filter(id=>typeof id==='string'));
+    for(const k of ['wide','narrow']) if(Array.isArray(state.pins?.[k])) options.pins[k]=new Map(state.pins[k].filter(p=>
+      Array.isArray(p) && typeof p[0]==='string' && Array.isArray(p[1]) && p[1].length===2 && p[1].every(Number.isFinite)));
     const v=state.view;
     if(v && [v.zoom,v.x,v.y].every(Number.isFinite) && v.zoom>=.1 && v.zoom<=2.5 && v.narrow===narrow) savedView=v;
   } catch { /* Storage may be disabled in an offline file preview. */ }
@@ -46,7 +53,7 @@ function example() {
   const groups=[{id:'studio',name:'스튜디오 · 개발팀'},{id:'release',name:'릴리스 · 검증팀'}];
   const names=['프로젝트 리드','클라이언트','서버','UI 디자인','테크니컬 아트','QA 리드','빌드 검증','플레이 테스트'];
   const states=['working','working','working','blocked','done','working','done','working'];
-  const nodes=names.map((name,i)=>({id:String(i),name,state:states[i],group:groups[i<5?0:1].id,
+  const nodes=names.map((name,i)=>({id:String(i),botId:'demo-'+i,name,state:states[i],group:groups[i<5?0:1].id,
     provider:i%2?'claude':'codex',title:['기능 통합','전투 입력','상태 동기화','HUD 검토','머티리얼','검증 계획','패키징','회귀 테스트'][i],
     items:['사양 확인','구현','검증'].map((title,j)=>({title,number:j+1,status:j<(states[i]==='done'?3:1+i%2)?'done':'planned'}))}));
   const edges=[[0,1],[0,2],[0,3],[4,0],[5,6],[5,7]].map(([a,b],i)=>({
@@ -63,7 +70,7 @@ function example() {
     n.updated=Date.now();
     for(const t of n.items) t.updated=n.updated;
   }
-  for(const e of edges) e.history[0].at||=Date.now();
+  edges.forEach((e,i)=>{e.history[0].at||=Date.now();e.history[0].id='demo:'+i;});
   return {demo:true,groups,nodes,edges,timestamp:Date.now(),warnings:[]};
 }
 
@@ -108,7 +115,7 @@ main.onwheel=e=>{
   magnify(Math.exp(-e.deltaY*.0014),e.clientX-rect.left,e.clientY-rect.top);
 };
 main.onpointerdown=e=>{
-  if(e.target.closest('button,.edge') || ![0,2].includes(e.button)) return;
+  if(e.target.closest('button,.edge') || GraphEdit.linking() || ![0,2].includes(e.button)) return;
   e.preventDefault();
   drag=[e.clientX-x,e.clientY-y]; main.setPointerCapture(e.pointerId);
 };
@@ -153,7 +160,8 @@ function showMenu(event,btn,node) {
   menu.style.left=Math.max(4,Math.min(left,innerWidth-menu.offsetWidth-5))+'px';
   menu.style.top=Math.max(4,Math.min(top,innerHeight-menu.offsetHeight-5))+'px';
   goBot.onclick=()=>{closeMenu();openChat(node);};
-  if(!goBot.disabled) goBot.focus({preventScroll:true});
+  GraphEdit.menu(node);
+  menu.querySelector('button:enabled:not([hidden])')?.focus({preventScroll:true});
 }
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)) closeMenu();},true);
 window.addEventListener('blur',()=>closeMenu());
@@ -178,6 +186,7 @@ new ResizeObserver(()=>{
 }).observe(main);
 
 function select(key) {
+  if(GraphEdit.pick(key)) return;
   selected=key;
   renderer.details(key);
 }
@@ -209,11 +218,14 @@ for(const key of filters) {
   if(key==='attention') input.onclick=()=>{options.attention=!options.attention;applyFilters();};
   else input.oninput=()=>{options[key]=input.type==='checkbox'?input.checked:input.value;applyFilters();};
 }
-$('reset').onclick=()=>{options={...defaults(),collapsed:options.collapsed};applyFilters();};
+$('reset').onclick=()=>{options={...defaults(),collapsed:options.collapsed,hidden:options.hidden,pins:options.pins};applyFilters();};
 $('unresolved').onclick=()=>select('unresolved');
+$('hidden').onclick=()=>select('hidden');
 $('close').onclick=()=>select(null);
 document.onkeydown=e=>{
   if(!menu.hidden && (e.key==='Escape'||e.key==='Tab')) {closeMenu(true);return;}
+  if(document.querySelector('dialog[open]')) return;
+  if(e.key==='Escape'&&GraphEdit.stop()) return;
   if(e.key==='Escape'&&data) select(null);
 };
 world.addEventListener('focusin',event=>{
@@ -224,13 +236,19 @@ world.addEventListener('focusin',event=>{
   if(dx||dy) { manualView=true;x+=dx;y+=dy;transform(); }
 });
 
+const pins=()=>options.pins[narrow?'narrow':'wide'];
+let layout;
+// Dragging only moves cards, so it can skip projecting the data again.
+function arrange() {
+  layout=GraphLayout.layout(view.sections,narrow,pins());
+  ({width,height}=layout);
+  renderer.paint(data,view,layout);
+}
 function render(reset=false) {
   document.body.classList.toggle('narrow',narrow);
   const now=Date.now();
   view=project(data,options,now);
-  const layout=GraphLayout.layout(view.sections,narrow);
-  ({width,height}=layout);
-  renderer.paint(data,view,layout);
+  arrange();
   const shown=[...view.visible.values()];
   const active=shown.filter(n=>n.state==='working').length;
   const pending=shown.reduce((s,n)=>s+n.pending,0);
@@ -240,7 +258,11 @@ function render(reset=false) {
   $('summary').textContent=shown.length+' 세션 · '+active+' 처리 중 · '+view.bundles.size+' 연결 · '+pending+' 응답 대기'+(old?' · 오래된 대기 '+old:'');
   $('unresolved').hidden=!view.unresolved.length;
   $('unresolved').textContent='경로 미확인 '+view.unresolved.length+'건';
-  select(reset?null:selected);
+  $('hidden').hidden=!view.hidden.length;
+  $('hidden').textContent='숨긴 기록 '+view.hidden.length+'건';
+  GraphEdit.refresh();
+  selected=reset?null:selected;
+  renderer.details(selected);
   if(reset || !manualView) fit();
 }
 function signal() {
@@ -328,7 +350,7 @@ $('refresh').onclick=()=>update(true);
 $('mode').onclick=()=>{
   generation++;busy=false;paused=false;demo=!demo;options=defaults();data=view=null;selected=null;
   initialized=manualView=failed=false;revision=groupsKey=savedView=undefined;
-  renderer.clear();closeMenu();
+  renderer.clear();closeMenu();GraphEdit.reset();
   $('scope').replaceChildren();$('summary').textContent='';$('empty').hidden=false;
   $('unresolved').hidden=$('warning').hidden=true;
   $('empty').textContent='세션을 불러오는 중…';
@@ -338,4 +360,3 @@ $('mode').onclick=()=>{
 $('mode').disabled=!window.orca?.plugin;
 document.onvisibilitychange=()=>{if(!document.hidden)update();};
 setInterval(()=>update(),8000);
-update(true);

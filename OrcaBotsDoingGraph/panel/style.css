@@ -161,3 +161,29 @@ html.light{
 .light progress::-webkit-progress-bar{background:#dfe6ee}
 .light progress::-webkit-progress-value{background:var(--group)}
 .light #goBot:enabled:is(:hover,:focus-visible){background:#dbeafe}
+
+.card{touch-action:none}
+.card.dragging{z-index:4;cursor:grabbing;opacity:.93;box-shadow:0 0 0 2px var(--accent),0 12px 24px #000b}
+.port{position:absolute;z-index:1;top:54px;width:26px;height:30px;cursor:crosshair}
+.port.left{left:-13px}.port.right{right:-13px}
+.port:hover{border-radius:50%;background:color-mix(in srgb,var(--accent) 45%,transparent)}
+#draft{position:absolute;left:0;top:0;overflow:visible;z-index:5;pointer-events:none}
+#draft path{fill:none;stroke:var(--accent);stroke-width:3;stroke-dasharray:7 5}
+.linking .card{cursor:crosshair}
+.linking .card:not(.target):not(.source){opacity:.35}
+.linking .card.target:hover,.linking .card.target:focus-visible{box-shadow:0 0 0 3px var(--accent)}
+.card.source{box-shadow:0 0 0 3px var(--accent)}
+#linkHint{position:fixed;z-index:9;top:92px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 16px);padding:8px 14px;border-radius:5px;background:var(--panel);border:1px solid var(--accent);color:var(--ink);pointer-events:none}
+.row{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap}
+article p .row{justify-content:flex-start;margin-top:7px}
+article p .row button{width:auto;padding:3px 9px;border:1px solid var(--line);border-radius:4px;font-size:12px}
+button:disabled{opacity:.5;cursor:default}
+#linkBot,#unpin{display:flex;justify-content:space-between;width:100%;border:0;padding:8px 9px;margin-bottom:4px}
+dialog{width:440px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:auto;padding:16px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:7px;overflow-wrap:anywhere}
+dialog::backdrop{background:#0008}
+dialog h2{margin-top:0}
+dialog p{margin:0 0 12px;color:var(--muted)}
+dialog label{display:block;margin-bottom:10px}
+dialog input,dialog textarea,dialog select{display:block;width:100%;margin-top:3px;padding:7px 9px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;resize:vertical}
+#composerError{color:var(--error)}
+#composerSend,#confirmYes{background:#1767a7;color:white}

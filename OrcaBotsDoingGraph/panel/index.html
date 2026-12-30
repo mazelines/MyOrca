@@ -31,24 +31,42 @@
   <label><input id="hideDeleted" type="checkbox">삭제 봇 숨김</label>
   <button id="reset">필터 해제</button>
 </section>
-<section id="strip"><b id="signal">연결 중</b><span id="summary"></span><button id="unresolved" hidden></button><time></time></section>
+<section id="strip"><b id="signal">연결 중</b><span id="summary"></span><button id="unresolved" hidden></button><button id="hidden" hidden></button><time></time></section>
 <div id="warning" role="alert" hidden></div>
 <div id="content">
 <main>
-  <div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div></div>
+  <div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div><svg id="draft" width="1" height="1"><path></path></svg></div>
   <p id="empty">세션을 불러오는 중…</p>
-  <nav><button id="minus" aria-label="축소">−</button><button id="fit" title="전체 맞춤">맞춤</button><button id="plus" aria-label="확대">+</button></nav>
+  <nav><button id="minus" aria-label="축소">−</button><button id="fit" title="전체 맞춤">맞춤</button><button id="plus" aria-label="확대">+</button><button id="arrange" hidden>자동 배치</button></nav>
   <div id="legend"><i></i>처리 중<i></i>응답 대기<i></i>완료<i></i>중단<i></i>24시간 이상</div>
 </main>
 <aside hidden><button id="close" aria-label="상세 닫기">×</button><article></article></aside>
 </div>
 <div id="botMenu" role="menu" aria-label="봇 메뉴" hidden>
   <small id="botName"></small>
+  <button role="menuitem" id="linkBot">다른 봇에게 위임… <span aria-hidden="true">→</span></button>
+  <button role="menuitem" id="unpin">자동 위치로 되돌리기</button>
   <button role="menuitem" id="goBot">봇 바로가기 <span aria-hidden="true">↗</span></button>
 </div>
+<dialog id="composer" aria-labelledby="composerTitle">
+  <h2 id="composerTitle"></h2>
+  <p id="composerNote"></p>
+  <label>종류<select id="composerKind"><option value="handoff">위임 · 작업을 맡깁니다</option><option value="question">질문 · 답을 받습니다</option></select></label>
+  <label>제목<input id="composerSubject" maxlength="160"></label>
+  <label>내용<textarea id="composerBody" rows="7" maxlength="8000"></textarea></label>
+  <p id="composerError" role="alert" hidden></p>
+  <div class="row"><button id="composerCancel">닫기</button><button id="composerSend">보내기</button></div>
+</dialog>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">위임 취소 요청</h2>
+  <p id="confirmText"></p>
+  <div class="row"><button id="confirmNo">닫기</button><button id="confirmYes">취소 요청 보내기</button></div>
+</dialog>
+<div id="linkHint" role="status" hidden></div>
 <div id="notice" role="status" hidden></div>
 <script src="./model.js"></script>
 <script src="./layout.js"></script>
 <script src="./render.js"></script>
 <script src="./app.js"></script>
+<script src="./edit.js"></script>
 </body></html>

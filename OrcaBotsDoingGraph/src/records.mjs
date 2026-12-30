@@ -152,7 +152,7 @@ export function readRecords(DatabaseSync, directory) {
       const cols=new Set(db.prepare('PRAGMA table_info(dispatch_contexts)').all().map(c=>c.name));
       const start=cols.has('dispatched_at')?'dispatched_at':cols.has('created_at')?'created_at':'NULL';
       const end=cols.has('completed_at')?'completed_at':'NULL';
-      result.workers=limited(db,`SELECT creator_orca_session_id src,assignee_orca_session_id dst,
+      result.workers=limited(db,`SELECT ${cols.has('id')?'id':'NULL'} id,creator_orca_session_id src,assignee_orca_session_id dst,
         status, ${start} at,${end} ended FROM dispatch_contexts
         WHERE creator_orca_session_id<>'' AND assignee_orca_session_id<>''
         ORDER BY at DESC,${cols.has('id')?'id':'dst'} DESC`,WORKER_LIMIT,'워커 배정',warnings);
