@@ -1,6 +1,6 @@
 # MazeLine Orca Custom Plugins
 
-Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확인하고, 이미지를 편집하거나 확대할 수 있는 플러그인 모음입니다. [MazeLine 카탈로그](./orca-catalog.json)를 한 번 등록한 뒤 필요한 플러그인만 골라 설치하세요.
+Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확인하고, Unreal Engine 코드를 탐색하거나 이미지를 편집할 수 있는 플러그인 모음입니다. [MazeLine 카탈로그](./orca-catalog.json)를 한 번 등록한 뒤 필요한 플러그인만 골라 설치하세요.
 
 | 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
 | --- | --- | --- | --- |
@@ -8,14 +8,17 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 | 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
 | 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
+| Unreal Engine C++ 함수의 호출 경로와 블루프린트 참조 찾기 | [UnrealCodeGraph](#unrealcodegraph) | `0.1.0` | `1.4.291` |
 
 [설치 방법](#설치-방법) · [업데이트와 관리](#업데이트와-관리) · [개발판](#개발판) · [재배포 허락](#재배포-허락) · [기여하기](#기여하기)
 
 ## 설치 방법
 
+카탈로그 설치와 업데이트에는 MazeLine Gitea 접근 권한이 필요합니다. [GitHub 사본](https://github.com/mazelines/MyOrca)으로 로컬 설치를 하려면 저장소를 복제한 뒤 루트에서 원하는 플러그인 폴더를 지정하세요. 예를 들어 `orca plugin install .\UnrealCodeGraph --json`은 게시자 `local`로 설치됩니다. 아래는 Gitea 카탈로그를 사용하는 방법입니다.
+
 ### 1. PC에서 저장소 접근 확인하기
 
-Orca 데스크톱을 실행하고 PowerShell에서 아래 명령을 실행합니다. 네 플러그인을 모두 쓰려면 **Windows x64와 Orca 1.4.328 이상**을 권장합니다. UpscaleCanva에는 CUDA를 지원하는 NVIDIA GPU와 드라이버도 필요합니다.
+Orca 데스크톱을 실행하고 PowerShell에서 아래 명령을 실행합니다. 다섯 플러그인을 모두 쓰려면 **Windows x64와 Orca 1.4.328 이상**을 권장합니다. UpscaleCanva에는 CUDA를 지원하는 NVIDIA GPU와 드라이버도 필요합니다.
 
 ```powershell
 git ls-remote --heads https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git refs/heads/main
@@ -41,6 +44,7 @@ orca plugin install jplee.agent-goal-distribute-engine --json
 orca plugin install jplee.bots-doing-graph --json
 orca plugin install jplee.image-smart-editor --json
 orca plugin install jplee.upscale-canva --json
+orca plugin install jplee.unreal-code-graph --json
 ```
 
 **Settings → Plugins**에서 활성화 상태를 확인한 뒤 탭 바의 `+` 버튼을 누릅니다. 메뉴에 플러그인이 보이지 않으면 `orca plugin list --json`에서 플러그인 키와 상태를 확인하세요. 같은 플러그인의 `local.` 개발판도 등록했다면 작업을 저장하고 개발판을 해제하세요.
@@ -95,6 +99,18 @@ Windows에서 **+ → OrcaBotsDoingGraph** 또는 오른쪽 사이드바로 엽�
 
 `upscale-canva` MCP로 세션이나 봇이 요청한 작업도 같은 GPU 대기열에 표시됩니다. [모델 선택, 병렬 처리와 봇 호출 방법](./OrcaUpscaleCanva/README.md)
 
+### UnrealCodeGraph
+
+Windows x64와 Orca 1.4.291 이상, `tar.exe`가 필요합니다. 봇과 세션에서 읽기 전용 MCP를 쓰려면 `node`도 실행할 수 있어야 합니다.
+
+1. **+ → UnrealCodeGraph** 또는 오른쪽 사이드바의 분기 아이콘을 엽니다. 엔진이 없는 PC에서는 **로컬 엔진 설치**를 누릅니다.
+2. **Movement.cpp 체험**에서 `SimulateMovement`를 검색해 호출 그래프와 소스 위치를 확인합니다. 예제는 Unreal Engine 설치 없이 실행됩니다.
+3. **인덱스 추가**로 프로젝트의 `.uproject`나 소스 폴더를 고릅니다. 코드가 바뀌면 **갱신**을 누릅니다.
+
+![UnrealCodeGraph에서 SimulateMovement의 호출자와 호출 대상, Movement.cpp 정의 위치를 펼친 화면](./UnrealCodeGraph/assets/graph.png)
+
+개발판에서 전환할 때는 카탈로그판 설치 후 `orca plugin dev unload local.unreal-code-graph --json`으로 개발 폴더를 해제합니다. 기존 로컬 엔진과 기본 인덱스는 유지됩니다. [사이드바 화면](./UnrealCodeGraph/assets/sidebar.png) · [인덱스와 읽기 전용 MCP 설정](./UnrealCodeGraph/README.md)
+
 ## 업데이트와 관리
 
 **Settings → Plugins**에서 설치 상태를 확인하거나 PowerShell에서 관리합니다. 아래 명령은 용도에 맞게 한 줄씩 실행하세요.
@@ -112,24 +128,12 @@ Windows에서 **+ → OrcaBotsDoingGraph** 또는 오른쪽 사이드바로 엽�
 
 ## 개발판
 
-아래 두 플러그인은 개발 폴더에서 직접 로드합니다. 저장소를 복제한 뒤 **저장소 루트**에서 원하는 명령을 실행하세요. 승인 화면에서 `local` 게시자, 폴더 경로와 권한을 확인합니다. 개발판은 소스 파일을 수정하면 다시 로드됩니다.
+Orca 3D Pose는 개발 폴더에서 직접 로드합니다. 저장소를 복제한 뒤 **저장소 루트**에서 실행하세요. 승인 화면에서 `local` 게시자, 폴더 경로와 권한을 확인합니다. 개발판은 소스 파일을 수정하면 다시 로드됩니다.
 
 ```powershell
 git clone https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git
 Set-Location .\Orca-Custom-Plugin
 ```
-
-### UnrealCodeGraph
-
-```powershell
-orca plugin dev load .\UnrealCodeGraph --json
-```
-
-Windows x64와 Orca 1.4.291 이상, `tar.exe`가 필요합니다. **+ → UnrealCodeGraph → 로컬 엔진 설치**를 선택한 뒤 **Movement.cpp 체험**으로 `SimulateMovement`를 호출하는 함수와 소스 위치를 찾아보세요. 예제는 Unreal Engine 설치 없이 실행됩니다.
-
-![UnrealCodeGraph에서 SimulateMovement의 호출자와 호출 대상, Movement.cpp 정의 위치를 펼친 화면](./UnrealCodeGraph/assets/graph.png)
-
-실제 프로젝트에서는 **인덱스 추가**로 `.uproject`나 소스 폴더를 선택합니다. 코드가 바뀌면 **갱신**을 누릅니다. [사이드바 화면](./UnrealCodeGraph/assets/sidebar.png) · [인덱스와 읽기 전용 MCP 설정](./UnrealCodeGraph/README.md)
 
 ### Orca 3D Pose
 

@@ -1307,6 +1307,66 @@
           }
         }
       ]
+    },
+    {
+      "id": "jplee.unreal-code-graph",
+      "source": {
+        "kind": "git",
+        "url": "https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git",
+        "ref": "main",
+        "path": "UnrealCodeGraph"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "ad607a106ab3d7344333ea07d030f8ccf3235160",
+          "contentHash": "a5dfd237eba6c15a23cb363793ca0748a52cb5579838f0164fab8072c5dc0437",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "UnrealCodeGraph",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "UnrealCodeGraph"
+            },
+            {
+              "kind": "customEditors",
+              "name": "UnrealCodeGraph",
+              "detail": ".ucgraph"
+            },
+            {
+              "kind": "newFiles",
+              "name": "UnrealCodeGraph",
+              "detail": ".ucgraph"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "unreal-code-graph",
+              "detail": "node -e const p=require('node:path'),fs=require('node:fs'),base=p.join(process.env.LOCALAPPDATA,'OrcaUnrealCodeGraph'),exe=p.join(base,'0.1.0','bin','ucg.exe')…"
+            }
+          ],
+          "capabilities": [
+            "settings:own",
+            "workspace:read",
+            "workspace:write"
+          ],
+          "fileTypes": [
+            "ucgraph"
+          ],
+          "editorFileTypes": [
+            "ucgraph"
+          ],
+          "images": {
+            "icon": {
+              "path": "UnrealCodeGraph/assets/icon.png",
+              "alt": "UnrealCodeGraph",
+              "sha256": "2f82cb3017959adc32a934856e893ab328abd26d07523e365f486b356b7a9d93",
+              "width": 256,
+              "height": 256
+            }
+          }
+        }
+      ]
     }
   ]
 }
