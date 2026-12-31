@@ -8,7 +8,7 @@ Orca의 **+ → UnrealCodeGraph**에서 Unreal Engine C++ 선언과 호출 경�
 
 Windows x64, Orca 1.4.291 이상, Windows 내장 `tar.exe`가 필요합니다. 봇 MCP는 PATH에서 `node`를 실행합니다. 개발과 테스트에는 Node.js 22 이상을 권장합니다.
 
-[MazeLine 카탈로그를 등록](../README.md#설치-방법)한 뒤 아래 명령으로 설치합니다.
+GitHub에서 저장소를 복제했다면 [플러그인 폴더에서 설치](../README.md#설치-방법)하세요. 이미 MazeLine 카탈로그를 등록한 PC에서는 아래 명령으로 설치할 수 있습니다.
 
 ```powershell
 orca plugin install jplee.unreal-code-graph --catalog "MazeLine Orca Custom Plugins" --json
