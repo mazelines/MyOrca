@@ -10,13 +10,59 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
 | Unreal Engine C++ 함수의 호출 경로와 블루프린트 참조 찾기 | [UnrealCodeGraph](#unrealcodegraph) | `0.1.0` | `1.4.291` |
 
-[설치 방법](#설치-방법) · [업데이트와 관리](#업데이트와-관리) · [개발판](#개발판) · [재배포 허락](#재배포-허락) · [기여하기](#기여하기)
+[Codex·Claude Code에 설치 맡기기](#에이전트에게-설치-맡기기) · [직접 설치하기](#직접-설치하기) · [업데이트와 관리](#업데이트와-관리) · [개발판](#개발판) · [재배포 허락](#재배포-허락) · [기여하기](#기여하기)
 
 ## 설치 방법
 
 Orca 데스크톱과 Git을 설치하고 Orca를 실행하세요. 다섯 플러그인을 모두 쓰려면 **Windows x64와 Orca 1.4.328 이상**을 권장합니다. UpscaleCanva에는 CUDA를 지원하는 NVIDIA GPU와 드라이버도 필요합니다.
 
-### 1. GitHub에서 내려받기
+### 에이전트에게 설치 맡기기
+
+Orca를 실행한 PC에서 **로컬 터미널을 사용할 수 있는 Codex 또는 Claude Code**를 열고, 아래 요청문 중 하나를 채팅에 붙여넣으세요. 저장소를 미리 내려받을 필요는 없습니다.
+
+**원하는 플러그인만 설치하기**
+
+아래 예시는 UnrealCodeGraph 한 개를 설치합니다. 다른 플러그인을 원하면 첫 줄의 폴더 이름을 바꾸세요. 여러 개는 쉼표로 구분하면 됩니다.
+
+```text
+이 PC의 Orca에 UnrealCodeGraph 플러그인을 설치해 줘.
+https://github.com/mazelines/MyOrca.git 저장소의 main 브랜치를 사용해 줘.
+먼저 orca plugin list --json으로 기존 설치와 개발판을 확인하고 중복 설치는 건너뛰어 줘.
+요청한 플러그인 폴더 안에서 orca plugin validate . --json을 실행하고
+검증을 통과하면 같은 폴더에서 orca plugin install . --json으로 설치해 줘.
+승인이 필요하면 플러그인 이름, 버전, 요청 권한을 설명하고 내 동의를 기다려 줘.
+설치 후 목록을 다시 확인하고 설치된 버전, 상태, 새 탭에서 여는 방법을 알려 줘.
+```
+
+| 플러그인 | 요청문에 넣을 폴더 이름 |
+| --- | --- |
+| Agent Goal Designer | `AgentGoalDistributeEngine` |
+| OrcaBotsDoingGraph | `OrcaBotsDoingGraph` |
+| ImageSmartEditor | `OrcaImageSmartEditor` |
+| UpscaleCanva | `OrcaUpscaleCanva` |
+| UnrealCodeGraph | `UnrealCodeGraph` |
+
+**다섯 개 모두 설치하기**
+
+```text
+https://github.com/mazelines/MyOrca.git 저장소의 main 브랜치를 이 PC에 받아서
+AgentGoalDistributeEngine, OrcaBotsDoingGraph, OrcaImageSmartEditor,
+OrcaUpscaleCanva, UnrealCodeGraph 다섯 개를 Orca에 설치해 줘.
+먼저 orca plugin list --json으로 기존 설치와 개발판을 확인하고 중복 설치는 건너뛰어 줘.
+각 플러그인 폴더에서 orca plugin validate . --json을 실행하고
+검증을 통과한 플러그인만 orca plugin install . --json으로 설치해 줘.
+승인이 필요한 항목은 이름, 버전, 요청 권한을 모아서 보여 주고 내가 동의한 것만 진행해 줘.
+추가 엔진이나 AI 모델은 필요한 용량과 설치 위치를 알려 주고 내 동의를 받은 뒤 내려받아 줘.
+마지막으로 설치 목록을 다시 조회해서 플러그인별 버전, 상태, 건너뛴 이유와 남은 설정을 정리해 줘.
+```
+
+폴더에서 설치하면 게시자는 `local`로 표시됩니다. `trusted-worker`는 현재 사용자 계정의 권한으로 코드를 실행하므로 출처와 요청 권한을 확인하고 승인하세요.
+
+설치 후에는 Orca 탭 바의 `+` 버튼으로 플러그인을 엽니다. 처음 쓰는 PC에서는 [UpscaleCanva의 AI 런타임](#upscalecanva)과 [UnrealCodeGraph의 분석 엔진](#unrealcodegraph)을 추가로 설치해야 합니다.
+
+### 직접 설치하기
+
+#### 1. GitHub에서 내려받기
 
 PowerShell에서 저장소를 복제하고 폴더로 이동합니다. 이미 복제했다면 기존 `MyOrca` 폴더에서 시작하세요.
 
@@ -25,7 +71,7 @@ git clone https://github.com/mazelines/MyOrca.git
 Set-Location .\MyOrca
 ```
 
-### 2. 필요한 플러그인 설치하기
+#### 2. 필요한 플러그인 설치하기
 
 아래에서 **원하는 줄만** 실행하세요. 같은 플러그인을 개발 폴더에서 사용 중이라면 먼저 작업을 저장하고 [개발판을 해제](#업데이트와-관리)하세요.
 
@@ -39,7 +85,7 @@ orca plugin install .\UnrealCodeGraph --json
 
 `approval_required`가 나오면 게시자 `local`, 설치할 폴더, 버전과 요청 권한을 확인하세요. `trusted-worker`는 현재 사용자 계정의 권한으로 플러그인 코드를 실행합니다. 동의하면 응답의 `error.data.command`에 표시된 `--approve` 포함 명령을 실행하세요.
 
-### 3. Orca에서 열기
+#### 3. Orca에서 열기
 
 **Settings → Plugins**에서 활성화 상태를 확인하고 탭 바의 `+` 버튼을 누릅니다. 메뉴에 플러그인이 보이지 않으면 `orca plugin list --json`에서 설치된 플러그인의 키와 상태를 확인하세요.
 
