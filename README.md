@@ -1,114 +1,181 @@
 # MazeLine Orca Custom Plugins
 
-**Orca IDE**에서 바로 설치해 사용할 수 있는 **MazeLine 전용 커스텀 플러그인 팩(Catalog v2)** 저장소입니다.  
-사내 워크플로에 맞춘 로컬 도구·UI 패널·새 탭 에디터·에이전트/봇 MCP 연동을 하나의 카탈로그로 묶어, 팀 내 여러 PC에서 일관되게 설치하고 업데이트할 수 있도록 구성했습니다.
+Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확인하고, 이미지를 편집하거나 확대할 수 있는 플러그인 모음입니다. [MazeLine 카탈로그](./orca-catalog.json)를 한 번 등록한 뒤 필요한 플러그인만 골라 설치하세요.
 
-- **카탈로그 이름**: `MazeLine Orca Custom Plugins`
-- **저장소 / 카탈로그 URL**: `https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git`
-- **규격**: Orca Plugin Manifest v2 · Catalog v2 (`orca-catalog.json`)
+| 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
+| --- | --- | --- | --- |
+| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.1.2` | `1.4.328` |
+| 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
+| 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
+| 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
 
----
+[설치 방법](#설치-방법) · [업데이트와 관리](#업데이트와-관리) · [개발판](#개발판) · [재배포 허락](#재배포-허락) · [기여하기](#기여하기)
 
-## 플러그인 팩 설계 원칙
+## 설치 방법
 
-- **Orca 네이티브 통합**: 별도 외부 웹 서버를 띄우지 않고 Orca의 탭 바 `+` 메뉴, 사이드바 패널, 상태바, 명령 팔레트, 설정 화면에 자연스럽게 통합합니다.
-- **세션·봇 퍼스트 연동**: 사람이 UI로 쓰는 기능을 Orca 에이전트 세션과 봇 그룹에서도 MCP 또는 CLI로 그대로 호출하고 결과를 회신받을 수 있게 설계합니다.
-- **로컬 자원 중심 & 무포트 지향**: 대용량 AI/로컬 연산은 PC의 하드웨어(GPU 등)를 직접 활용하되 불필요한 로컬 HTTP 포트 개방을 최소화합니다.
-- **카탈로그 기반 원클릭 배포**: 사내 Gitea 카탈로그를 한 번만 등록하면, 새 플러그인 추가나 버전 업데이트를 `orca plugin install` / `update`로 즉시 반영할 수 있습니다.
+### 1. PC에서 저장소 접근 확인하기
 
----
-
-## 포함된 플러그인
-
-각 플러그인의 상세 기능, 설정, 봇/세션 사용법은 해당 디렉터리의 전용 `README.md`를 참고하세요.
-
-| 플러그인 | 플러그인 키 | 최신 버전 | 요약 | 상세 문서 |
-|---|---|---:|---|---|
-| **UpscaleCanva** | `jplee.upscale-canva` | `0.7.1` | 로컬 NVIDIA CUDA Real-ESRGAN 2배 AI 이미지 업스케일러 (새 탭 작업실·사이드바 UI·자체 관리 런타임·무포트 stdio MCP·CLI 폴백·병렬 GPU 큐 1~8) | [`OrcaUpscaleCanva/README.md`](./OrcaUpscaleCanva/README.md) |
-| **ImageSmartEditor** | `jplee.image-smart-editor` | `0.1.5` | 이미지 편집 작업실 (레벨·곡선 색 보정, 자르기, 레이어·브러시, 배경 제거, 원본 비교, PNG·JPG·WebP·TGA 저장, UpscaleCanva 전송) | [`OrcaImageSmartEditor/README.md`](./OrcaImageSmartEditor/README.md) |
-| **OrcaBotsDoingGraph** | `jplee.bots-doing-graph` | `0.4.1` | 봇 그룹별 세션 그래프, 위임·질문 흐름, 노드 이동과 연결로 위임 지시·추적, 다단계 작업 흐름, 담당 추천, 워커 표시·중지, 작업 진행률, 검색·상태 필터, 봇·세션 바로가기 (Windows, Orca 1.4.325 이상) | [`OrcaBotsDoingGraph/README.md`](./OrcaBotsDoingGraph/README.md) |
-
-> 앞으로 추가되는 커스텀 플러그인도 이 저장소의 최상위 디렉터리 단위로 관리되며, 위 목록과 [`orca-catalog.json`](./orca-catalog.json)에 함께 등록됩니다.
-
----
-
-## 플러그인 팩 설치 및 관리 방법
-
-### 1. 사전 준비 (최초 1회)
-
-- **Orca IDE**: 각 플러그인이 요구하는 최소 버전 이상 설치 (`Settings → Plugins` 활성화)
-- **Gitea 인증**: 설치할 PC의 Git에서 아래 명령이 비밀번호 프롬프트 없이 통과해야 합니다.
-  ```powershell
-  git ls-remote https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git
-  ```
-
-### 2. 카탈로그 등록 (PC당 최초 1회)
+Orca 데스크톱을 실행하고 PowerShell에서 아래 명령을 실행합니다. 네 플러그인을 모두 쓰려면 **Windows x64와 Orca 1.4.328 이상**을 권장합니다. UpscaleCanva에는 CUDA를 지원하는 NVIDIA GPU와 드라이버도 필요합니다.
 
 ```powershell
-orca plugin catalog add https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git --json
-# 출력된 --approve <cat1-...> 지문을 확인하고 같은 명령에 붙여 승인
+git ls-remote --heads https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git refs/heads/main
+orca plugin catalog list --json
 ```
 
-### 3. 플러그인 설치 · 업데이트 · 제거
+첫 명령에 커밋 ID와 `refs/heads/main`이 나오면 Git이 저장소를 읽을 수 있습니다. 연결이나 인증에 실패하면 사내 Gitea에 접속할 수 있는 네트워크와 Git 로그인 상태를 확인하세요. 두 번째 명령에 같은 주소의 **MazeLine Orca Custom Plugins**가 있으면 3단계로 이동합니다.
+
+### 2. 카탈로그 등록하기
 
 ```powershell
-# 개별 플러그인 설치 (예: UpscaleCanva)
+orca plugin catalog add https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git --ref main --json
+```
+
+`approval_required`가 나오면 저장소 주소, 소유자 `jplee`, 브랜치 `main`을 확인하세요. 신뢰하는 출처가 맞으면 응답의 `error.data.command`에 표시된 `--approve` 포함 명령을 실행합니다. 승인 지문은 해당 요청에서 발급된 값을 사용합니다.
+
+### 3. 필요한 플러그인 설치하기
+
+아래에서 **원하는 줄만** 실행하세요. 설치 승인이 필요하면 게시자, 버전, 권한을 확인한 뒤 Orca가 출력한 승인 명령을 실행합니다. `trusted-worker`는 현재 사용자 계정의 권한으로 플러그인 코드를 실행합니다.
+
+```powershell
+orca plugin install jplee.agent-goal-distribute-engine --json
+orca plugin install jplee.bots-doing-graph --json
+orca plugin install jplee.image-smart-editor --json
 orca plugin install jplee.upscale-canva --json
-# 출력된 권한 목록과 --approve <ap1-...> 지문을 확인하고 승인
-
-# 특정 플러그인 업데이트
-orca plugin update jplee.upscale-canva --json
-
-# 설치된 모든 플러그인 일괄 업데이트
-orca plugin update --all --json
-
-# 설치된 플러그인 목록 / 상태 확인
-orca plugin list --json
-
-# 플러그인 제거
-orca plugin uninstall <plugin-key> --json
 ```
 
----
+**Settings → Plugins**에서 활성화 상태를 확인한 뒤 탭 바의 `+` 버튼을 누릅니다. 메뉴에 플러그인이 보이지 않으면 `orca plugin list --json`에서 플러그인 키와 상태를 확인하세요. 같은 플러그인의 `local.` 개발판도 등록했다면 작업을 저장하고 개발판을 해제하세요.
 
-## 저장소 구조
+## 플러그인 사용법
 
-```text
-OrcaCustomPlugins/
-├── README.md                  # 플러그인 팩 전체 소개 및 공통 설치·배포 가이드 (현재 문서)
-├── orca-catalog.json          # Orca Catalog v2 매니페스트 (릴리스 커밋·해시·권한 메타데이터)
-└── OrcaUpscaleCanva/          # 개별 플러그인 디렉터리
-    ├── README.md              # 해당 플러그인 전용 상세 문서
-    ├── orca-plugin.json       # Orca Plugin Manifest v2
-    └── ...
+아래 캡처는 예제 프로젝트, 가상 세션, 샘플 이미지를 사용했습니다. 실제 프로젝트명과 GPU 상태는 PC마다 다릅니다.
+
+### AgentGoalDistributeEngine
+
+**+ → Agent Goal Designer**에서 `.agoal` 문서를 만듭니다. 기본 그래프는 **Pro-Develop** 뒤에 **Testing**과 **Code-Review**를 나란히 두고, 두 결과를 **Improvement**로 모읍니다.
+
+1. **프로젝트 → ＋ 등록**을 누릅니다. Windows에서는 왼쪽 프로젝트 이름 옆에 나타나는 민트색 손잡이를 **프로젝트** 노드로 끌어 놓습니다. 이름이나 경로로 검색해도 됩니다.
+2. **열린 세션 → 특정 세션 1개**에서 담당 채팅을 고릅니다. 세션마다 다른 트리를 만들 수 있습니다. **프로젝트 전체**는 해당 프로젝트의 여러 워크트리에 열린 대상 채팅에 같은 지시문을 보냅니다.
+3. **작업 목표**를 쓰고 노드를 연결합니다. 출력 포트에서 빈 곳으로 선을 끌어 놓으면 [노드 목록](./AgentGoalDistributeEngine/assets/connect.png)이 열립니다. **Alt + 연결선 클릭**으로 선을 끊고, **Shift + 입력 포트 드래그**로 들어오는 선을 한꺼번에 옮깁니다.
+4. **지시문 보기**에서 내용을 미리 읽습니다. 실제로 보낼 때는 **Goal 전달**에서 수신자와 지시문을 확인하고 전송을 확정합니다.
+
+![Agent Goal Designer에서 예제 프로젝트의 개발 세션을 선택하고 테스트와 코드 리뷰를 연결한 화면](./AgentGoalDistributeEngine/assets/routing.png)
+
+**Ctrl+S**는 현재 문서를 저장합니다. **프로젝트에 저장**에서 브랜치와 경로를 확인한 뒤 **저장 · 커밋 · 푸시**를 누르면 Goal 파일만 별도로 Git에 반영합니다. 기본 경로는 `AgentGoals/workflow.agoal`입니다. [노드 8종과 저장 동작 자세히 보기](./AgentGoalDistributeEngine/README.md)
+
+### OrcaBotsDoingGraph
+
+Windows에서 **+ → OrcaBotsDoingGraph** 또는 오른쪽 사이드바로 엽니다. 카드 하나가 봇 세션 하나이며, 화살표는 요청을 보낸 쪽에서 받은 쪽으로 향합니다.
+
+1. **내가 볼 것**을 눌러 확인이 필요한 작업, 차단된 세션, 24시간 이상 응답을 기다린 요청을 모아 봅니다.
+2. 수신 카드의 상세 화면에서 요청 제목과 대기 사유를 확인합니다. 그룹과 기간으로 범위를 좁힐 수 있습니다.
+3. 일을 맡길 때는 카드 옆 핀을 다른 봇 카드로 끕니다. 종류, 제목, 내용을 작성하고 **보내기**를 누르면 출발 카드의 봇에게 위임을 지시합니다.
+
+![가상 봇 두 그룹의 작업 진행률과 세션 간 요청을 표시한 OrcaBotsDoingGraph 데모](./docs/screenshots/bots-doing-graph.png)
+
+저장소를 내려받았다면 [데모 파일](./OrcaBotsDoingGraph/panel/index.html)을 브라우저에서 열어 실제 채팅에 접근하지 않고 조작을 연습할 수 있습니다. [연결선 색상과 위임 상태 읽기](./OrcaBotsDoingGraph/README.md)
+
+### ImageSmartEditor
+
+1. **+ → ImageSmartEditor 작업실 → 예제로 시작**을 선택하거나 편집할 이미지를 끌어 놓습니다.
+2. 오른쪽에서 레이어를 고르고 **색 보정 → 기본**에서 밝기와 대비를 조절합니다. **결과 비교**를 켜고 세로선을 움직이면 왼쪽 원본과 오른쪽 작업본을 같은 위치에서 비교할 수 있습니다.
+3. 오른쪽 위에서 PNG, JPG, WebP, TGA 중 하나를 고르고 **저장**을 누릅니다. 보이는 레이어를 합친 결과가 저장됩니다.
+
+![ImageSmartEditor에서 노을 사진의 원본과 색온도를 조정한 결과를 세로선으로 비교하는 화면](./OrcaImageSmartEditor/assets/comparison.png)
+
+**배경 제거**에서 Higgsfield를 사용하면 이미지가 외부 서비스로 전송됩니다. 외부 전송이 어려운 자료라면 먼저 [로컬 배경 제거 설정과 저장 옵션](./OrcaImageSmartEditor/README.md)을 확인하세요.
+
+### UpscaleCanva
+
+1. **+ → UpscaleCanva 작업실** 또는 오른쪽 사이드바에서 엽니다. 처음에는 **로컬 AI 런타임 자동 설치**를 눌러 Python, CUDA용 PyTorch와 Real-ESRGAN 모델을 준비합니다. 설치에 약 8~12GB의 디스크 여유 공간이 필요합니다.
+2. PNG, JPEG, WebP를 한 번에 최대 8장까지 끌어 놓습니다. 한 장당 최대 32MB, 1,600만 픽셀까지 지원합니다.
+3. **기본 2배** 또는 **애니메이션 선화**를 선택하고 **AI 2배 확대하기**를 누릅니다. 모델별 차이가 궁금하면 **두 모델 비교**로 원본 한 장에서 두 결과를 만드세요.
+4. **작업 내역**에서 원본과 결과를 확인하고 **PNG 다운로드**를 누릅니다.
+
+![UpscaleCanva 작업실에서 예제 이미지를 추가하고 애니메이션 선화 모델을 선택한 화면](./docs/screenshots/upscale-canva.png)
+
+`upscale-canva` MCP로 세션이나 봇이 요청한 작업도 같은 GPU 대기열에 표시됩니다. [모델 선택, 병렬 처리와 봇 호출 방법](./OrcaUpscaleCanva/README.md)
+
+## 업데이트와 관리
+
+**Settings → Plugins**에서 설치 상태를 확인하거나 PowerShell에서 관리합니다. 아래 명령은 용도에 맞게 한 줄씩 실행하세요.
+
+| 작업 | 명령 |
+| --- | --- |
+| 설치 목록과 실행 상태 확인 | `orca plugin list --json` |
+| Agent Goal Designer만 업데이트 | `orca plugin update jplee.agent-goal-distribute-engine --json` |
+| 설치된 플러그인 일괄 업데이트 | `orca plugin update --all --json` |
+| Agent Goal Designer 개발판 해제 | `orca plugin dev unload local.agent-goal-distribute-engine --json` |
+| 카탈로그판 일시 중지 | `orca plugin disable jplee.agent-goal-distribute-engine --json` |
+| 카탈로그판 다시 활성화 | `orca plugin enable jplee.agent-goal-distribute-engine --json` |
+
+다른 플러그인은 설치할 때 사용한 키로 바꿔 실행합니다. 제거 전에는 보관할 문서와 설정을 백업하세요. 예를 들어 `orca plugin uninstall jplee.agent-goal-distribute-engine --json`은 해당 플러그인의 전용 저장소도 삭제합니다.
+
+## 개발판
+
+아래 두 플러그인은 개발 폴더에서 직접 로드합니다. 저장소를 복제한 뒤 **저장소 루트**에서 원하는 명령을 실행하세요. 승인 화면에서 `local` 게시자, 폴더 경로와 권한을 확인합니다. 개발판은 소스 파일을 수정하면 다시 로드됩니다.
+
+```powershell
+git clone https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git
+Set-Location .\Orca-Custom-Plugin
 ```
 
----
+### UnrealCodeGraph
 
-## 새 플러그인 추가 및 배포 워크플로
+```powershell
+orca plugin dev load .\UnrealCodeGraph --json
+```
 
-이 저장소에 새 플러그인을 개발하거나 기존 플러그인을 업데이트할 때는 아래 순서를 따릅니다.
+Windows x64와 Orca 1.4.291 이상, `tar.exe`가 필요합니다. **+ → UnrealCodeGraph → 로컬 엔진 설치**를 선택한 뒤 **Movement.cpp 체험**으로 `SimulateMovement`를 호출하는 함수와 소스 위치를 찾아보세요. 예제는 Unreal Engine 설치 없이 실행됩니다.
 
-1. **디렉터리 구성**: 루트 아래 새 폴더(예: `OrcaMyTool/`)에 `orca-plugin.json` (Manifest v2)과 전용 `README.md`를 작성합니다.
-   - 공식 카탈로그 예약 규칙상 플러그인 `id`는 `orca-`로 시작할 수 없습니다.
-2. **로컬 개발 로드 (선택)**:
-   ```powershell
-   orca plugin dev load .\<PluginFolder> --json
-   ```
-3. **검증 및 테스트**:
-   ```powershell
-   orca plugin validate .\<PluginFolder> --json
-   orca plugin test .\<PluginFolder> --json
-   orca plugin check .\<PluginFolder> --json
-   ```
-4. **플러그인 변경 커밋 후 릴리스 엔트리 생성**:
-   ```powershell
-   orca plugin release-entry .\<PluginFolder> --json
-   ```
-5. **카탈로그 갱신 및 검증**:
-   - 출력된 `entry`를 루트의 [`orca-catalog.json`](./orca-catalog.json) 해당 플러그인의 `releases` 배열 맨 앞에 추가합니다.
-   - 카탈로그 무결성을 검증합니다.
-     ```powershell
-     orca plugin validate .\orca-catalog.json --json
-     ```
-6. **커밋 & 푸시**: `orca-catalog.json`과 문서 변경을 `main`에 푸시하면 다른 PC에서 `orca plugin install` / `orca plugin update`로 즉시 반영됩니다.
+![UnrealCodeGraph에서 SimulateMovement의 호출자와 호출 대상, Movement.cpp 정의 위치를 펼친 화면](./UnrealCodeGraph/assets/graph.png)
+
+실제 프로젝트에서는 **인덱스 추가**로 `.uproject`나 소스 폴더를 선택합니다. 코드가 바뀌면 **갱신**을 누릅니다. [사이드바 화면](./UnrealCodeGraph/assets/sidebar.png) · [인덱스와 읽기 전용 MCP 설정](./UnrealCodeGraph/README.md)
+
+### Orca 3D Pose
+
+```powershell
+orca plugin dev load .\Orca3DPosePlugin\pose --json
+```
+
+Orca 1.4.248 이상에서 **Orca 3D Pose** 사이드바를 열고 마네킹을 추가합니다. **전신 IK**에서 손목과 발목을 끌어 자세를 잡고 **위치 고정**으로 움직이지 않을 관절을 지정합니다. **PNG 저장**으로 관절 표시를 뺀 이미지를 내보냅니다.
+
+![Orca 3D Pose에서 마네킹의 전신 IK 관절을 선택해 자세를 조정하는 화면](./Orca3DPosePlugin/verification/pose-ik.png)
+
+사이드바는 임시 장면입니다. 나중에 다시 편집할 장면은 `.orcapose` 문서에서 작업하고 **Ctrl+S**로 저장하세요. 직접 등록한 FBX 모델을 다른 PC에서 쓰려면 같은 원본 파일을 다시 등록해야 합니다. [모델 등록과 카메라 조작법](./Orca3DPosePlugin/pose/README.md)
+
+<details>
+<summary>개발자용 진단 도구 · M0 Probe</summary>
+
+[Windows용 M0 Probe](./Orca3DPosePlugin/m0-probe/README.md)는 WebGL, 로컬 저장소와 Orca CLI 연동을 점검하는 임시 도구입니다. Orca 3D Pose 사용에는 설치할 필요가 없습니다. 아래는 브라우저 테스트 환경의 예시입니다.
+
+![M0 Probe의 WebGL과 저장소 등 항목별 진단 화면](./docs/screenshots/m0-probe.png)
+
+</details>
+
+## 재배포 허락
+
+MazeLine이 이 저장소에 직접 작성하고 권리를 보유한 플러그인 코드와 문서는 **원본과 수정본 모두 재배포할 수 있습니다.** 받는 사람이 출처와 변경 이력을 확인할 수 있도록 원본 프로젝트 이름, 버전, 수정 사항을 함께 알려 주시면 감사하겠습니다.
+
+별도 라이선스가 있는 파일은 해당 조건을 따르고 저작권 및 라이선스 고지를 유지해 주세요. [OrcaBotsDoingGraph](./OrcaBotsDoingGraph/LICENSE), [UnrealCodeGraph](./UnrealCodeGraph/LICENSE), [Three.js](./Orca3DPosePlugin/pose/vendor/LICENSE), [fflate](./Orca3DPosePlugin/pose/vendor/fflate-LICENSE.txt)의 라이선스를 각 경로에서 확인할 수 있습니다.
+
+외부에서 내려받는 분석 엔진, AI 모델, 런타임이나 사용자가 가져온 이미지와 FBX를 함께 배포하려면 각 권리자와 배포처의 조건을 별도로 확인하세요.
+
+## 기여하기
+
+사용 중 막힌 부분, 자주 반복하는 작업, 더 나은 기본 설정을 알려 주세요. 문서 오탈자, 사용 예시, 화면 개선, 새 노드 템플릿과 테스트도 환영합니다.
+
+- **버그 제보**는 [이슈](https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin/issues)에 운영체제, Orca와 플러그인 버전, 재현 순서, 기대한 결과와 실제 결과를 적어 주세요. 로그와 캡처에서는 대화 내용, 사내 경로, 인증 정보를 가려 주세요.
+- **기능 제안**은 어떤 작업을 어떤 순서로 하고 싶은지 예시를 하나 적어 주세요. 기존 흐름에서 어느 단계가 불편한지도 알려 주시면 도움이 됩니다.
+- **코드와 문서**는 작업 브랜치에서 수정한 뒤 `main`을 대상으로 [Pull Request](https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin/pulls)를 열어 주세요. 변경 이유, 확인 방법, 테스트 결과를 적고 화면이 달라졌다면 전후 캡처를 첨부해 주세요.
+
+### 변경 사항 검증과 배포
+
+새 플러그인은 전용 폴더에 `orca-plugin.json`과 사용 안내서 `README.md`를 함께 둡니다. 저장소 루트에서 변경한 폴더를 대상으로 검증합니다. 아래는 Agent Goal Designer의 예입니다.
+
+```powershell
+orca plugin validate .\AgentGoalDistributeEngine --json
+orca plugin test .\AgentGoalDistributeEngine --json
+orca plugin check .\AgentGoalDistributeEngine --json
+```
+
+배포 담당자는 버전과 소스 변경을 먼저 커밋한 뒤 `orca plugin release-entry .\AgentGoalDistributeEngine --json`으로 해당 커밋의 릴리스 정보를 생성합니다. [카탈로그](./orca-catalog.json)의 해당 플러그인 `releases` 맨 앞에 새 항목을 넣고 `orca plugin validate .\orca-catalog.json --json`을 실행합니다. 검증에 통과하면 카탈로그와 이 문서의 버전 표를 함께 커밋해 `main`에 반영합니다.
