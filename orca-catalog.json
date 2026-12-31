@@ -1258,6 +1258,55 @@
           ]
         }
       ]
+    },
+    {
+      "id": "jplee.agent-goal-distribute-engine",
+      "source": {
+        "kind": "git",
+        "url": "https://mazeline-db01.tail7bceb8.ts.net/jplee/Orca-Custom-Plugin.git",
+        "ref": "main",
+        "path": "AgentGoalDistributeEngine"
+      },
+      "releases": [
+        {
+          "version": "0.1.2",
+          "commit": "6881182d9b1656a29345af461b3b77157bd7d606",
+          "contentHash": "28c3ef534341d18650c6059b73bf93ef314ca1038b14a8ebe75b365376d13e1d",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.328",
+          "name": "AgentGoalDistributeEngine",
+          "contributes": [
+            {
+              "kind": "customEditors",
+              "name": "Agent Goal Designer",
+              "detail": ".agoal"
+            },
+            {
+              "kind": "newFiles",
+              "name": "Agent Goal Designer",
+              "detail": ".agoal"
+            }
+          ],
+          "capabilities": [
+            "storage:own"
+          ],
+          "fileTypes": [
+            "agoal"
+          ],
+          "editorFileTypes": [
+            "agoal"
+          ],
+          "images": {
+            "icon": {
+              "path": "AgentGoalDistributeEngine/assets/icon.png",
+              "alt": "AgentGoalDistributeEngine",
+              "sha256": "85734c3d21ba4c28543c27bde6f043c3a11dbdb436a51eafdf09931107a3cb6d",
+              "width": 256,
+              "height": 256
+            }
+          }
+        }
+      ]
     }
   ]
 }
