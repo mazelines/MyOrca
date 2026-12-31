@@ -8,16 +8,20 @@ Orca의 **+ → UnrealCodeGraph**에서 Unreal Engine C++ 선언과 호출 경�
 
 Windows x64, Orca 1.4.291 이상, Windows 내장 `tar.exe`가 필요합니다. 봇 MCP는 PATH에서 `node`를 실행합니다. 개발과 테스트에는 Node.js 22 이상을 권장합니다.
 
-저장소 루트에서 다음 명령으로 개발 폴더를 등록합니다.
+[MazeLine 카탈로그를 등록](../README.md#설치-방법)한 뒤 아래 명령으로 설치합니다.
 
 ```powershell
-orca plugin dev load .\UnrealCodeGraph --json
+orca plugin install jplee.unreal-code-graph --catalog "MazeLine Orca Custom Plugins" --json
 ```
 
-Orca가 `approval_required`를 반환하면 게시자 `local`, 폴더, 권한을 확인하고 동의하는 경우 출력된 `--approve` 명령으로 활성화합니다. 개발 폴더는 편집할 때 자동으로 다시 로드됩니다. 로컬에서 별도로 설치하려면 `orca plugin install .\UnrealCodeGraph --json`을 사용할 수 있습니다.
+Orca가 `approval_required`를 반환하면 게시자 `jplee`, MazeLine Gitea 저장소와 [요청 권한](#권한과-로컬-데이터)을 확인하고 동의하는 경우 출력된 `--approve` 명령을 실행합니다. 이후에는 `orca plugin update jplee.unreal-code-graph --json`으로 업데이트합니다.
 
-1. 탭 바의 **+ → UnrealCodeGraph** 또는 오른쪽 사이드바의 분기 아이콘을 엽니다. 좁은 패널에서는 왼쪽 위 **☰**로 인덱스와 검색 기록을 봅니다.
-2. 첫 실행 시 **로컬 엔진 설치**를 누릅니다. [공식 Windows x64 ZIP](https://github.com/Naotsun19B/UnrealCodeGraph/releases/download/v0.1.0/UnrealCodeGraph-0.1.0-windows-x64.zip) 약 30.5 MiB를 받고 SHA-256을 확인합니다. 별도 컴파일이나 서버 실행은 필요하지 않습니다.
+개발판에서 전환한다면 설치가 끝난 뒤 `orca plugin dev unload local.unreal-code-graph --json`으로 개발 폴더를 해제하세요. 기존 로컬 엔진과 기본 인덱스 DB를 그대로 사용합니다.
+
+### 첫 탐색
+
+1. 탭 바의 **+ → UnrealCodeGraph** 또는 오른쪽 사이드바의 분기 아이콘을 엽니다. 좁은 패널에서는 왼쪽 위 `☰` 버튼을 눌러 인덱스와 검색 기록을 봅니다.
+2. 엔진이 없는 PC에서는 **로컬 엔진 설치**를 누릅니다. [공식 Windows x64 ZIP](https://github.com/Naotsun19B/UnrealCodeGraph/releases/download/v0.1.0/UnrealCodeGraph-0.1.0-windows-x64.zip) 약 30.5 MiB를 받고 SHA-256을 확인합니다. 별도 컴파일이나 서버 실행은 필요하지 않습니다.
 3. 빈 DB에서 **Movement.cpp 체험**을 누릅니다. 예제는 Unreal Engine 설치 없이 실행할 수 있습니다. 가운데 `SimulateMovement`는 10행 정의, `TickComponent` 아래 위치는 19행 호출부를 보여 줍니다. 함수 이름으로 다른 심볼을 탐색합니다.
 4. **인덱스 추가**에서 현재 Orca 워크스페이스를 선택하거나 신뢰하는 로컬 `.uproject`, `.uplugin`, C++ 파일 또는 폴더를 지정합니다. 버전마다 다른 라벨을 지정합니다. 폴더는 절대 경로를 입력해도 됩니다.
 5. 소스가 바뀌면 **갱신**을 누릅니다. **관리**에서 변경 확인, 라벨 변경, 인덱스 삭제가 가능합니다. 인덱스 삭제 시 라벨을 다시 입력해야 하며 프로젝트 파일은 그대로 유지됩니다.
@@ -70,7 +74,11 @@ $db = Join-Path $base 'workspace.db'
 - 원본 분석 엔진과 예제 파일은 `%LOCALAPPDATA%\OrcaUnrealCodeGraph\0.1.0`에, 검색 기록과 최근 DB 경로는 같은 기본 폴더의 `profile\.unrealcodegraph`에 저장됩니다. 플러그인을 제거해도 이 폴더는 유지됩니다.
 - 오프라인 설치는 공식 ZIP을 `%LOCALAPPDATA%\OrcaUnrealCodeGraph\UnrealCodeGraph-0.1.0-windows-x64.zip`에 놓고 **로컬 엔진 설치**를 누릅니다. ZIP의 SHA-256은 `5f515be10f9272d3bd3a5682f445681d720a686abfc9709a2833bee0d421b97c`입니다. 검증에 실패하면 다운로드 파일을 확인하세요.
 
-## 테스트
+## 로컬 설치와 개발
+
+카탈로그에 접근할 수 없다면 저장소를 복제한 뒤 루트에서 `orca plugin install .\UnrealCodeGraph --json`으로 로컬 사본을 설치할 수 있습니다. 소스 편집 시 자동으로 다시 로드하려면 `orca plugin dev load .\UnrealCodeGraph --json`을 사용하세요. 이 두 방식의 게시자는 `local`입니다. 카탈로그판과 중복 로드하지 마세요.
+
+### 테스트
 
 저장소 루트에서 실행합니다.
 
