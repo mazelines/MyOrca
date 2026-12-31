@@ -1,0 +1,522 @@
+'use strict';
+const templatePrefix = 'design.';
+let staged = null,
+  destination = null,
+  busy = false,
+  sent = false,
+  tickets = [];
+let base,
+  activeTree = '',
+  trees = new Map();
+function savedDocument() {
+  return trees.size ? { version: 2, base, trees: [...trees.values()] } : base;
+}
+function saveTree() {
+  if (!activeTree) base = F.clone(graph);
+  else {
+    const row = trees.get(activeTree);
+    trees.set(activeTree, {
+      key: activeTree,
+      workspace: routing.project()?.workspace || row?.workspace || assignmentKey?.workspace,
+      name: row?.name || routing.summary(),
+      flow: F.clone(graph)
+    });
+  }
+  doc.change(JSON.stringify(savedDocument()) + '\n');
+  routing.markTrees();
+}
+function switchTree(key) {
+  if (key === activeTree) return;
+  activeTree = key;
+  const stored = trees.get(key);
+  // The first assignee can take over a draft composed before choosing a session.
+  graph = F.clone(stored?.flow || (key && trees.size ? F.preset(0) : base));
+  clearGesture();
+  link = null;
+  selected = graph.nodes[0]?.id || null;
+  typing = '';
+  undo = [];
+  redo = [];
+  render();
+  if (automatic) fit();
+}
+function treeMenu() {
+  const container = $('trees');
+  container.replaceChildren();
+  if (!trees.size) return;
+  container.append(
+    make('h3', '', '문서의 세션별 트리'),
+    make('p', '', '선택한 트리의 목표와 단계를 현재 대상에 복사합니다. 수신자는 바뀌지 않습니다.')
+  );
+  for (const row of trees.values()) {
+    const button = make('button', 'savedTree');
+    button.disabled = locked || activeTree === row.key;
+    button.append(
+      textPair(row.name, (row.flow.goal || '목표 미입력') + ' · ' + row.flow.nodes.length + '단계')
+    );
+    button.onclick = () => {
+      record();
+      graph = F.clone(row.flow);
+      clearGesture();
+      link = null;
+      selected = graph.nodes[0]?.id || null;
+      write();
+      render();
+      fit();
+      $('libraryDialog').close();
+    };
+    container.append(button);
+  }
+}
+function showDialog(id) {
+  drawer();
+  $(id).showModal();
+}
+for (const b of document.querySelectorAll('dialog .close')) b.onclick = () => b.closest('dialog').close();
+$('help').onclick = () => showDialog('guide');
+function applyTemplate(input) {
+  if (locked) return;
+  const next = F.parse(input);
+  next.goal = graph.goal;
+  clearGesture();
+  record();
+  graph = next;
+  link = null;
+  selected = graph.nodes[0]?.id || null;
+  write();
+  render();
+  fit();
+  $('libraryDialog').close();
+}
+$('starter').onclick = () => applyTemplate(F.preset(0));
+$('rebuild').onclick = () => {
+  if (locked) return;
+  applyTemplate(F.preset(0));
+  message('현재 트리를 기본 4단계로 다시 구성했습니다. Ctrl+Z로 되돌릴 수 있습니다.');
+};
+function templateItem(name, value, key) {
+  const row = make('div', 'item'),
+    open = make('button');
+  const sequence = F.plan(value).order.map((n) => n.type);
+  open.append(textPair(name, sequence.length ? sequence.join('  →  ') : '처음부터 직접 구성'));
+  open.disabled = locked;
+  open.onclick = () => applyTemplate(value);
+  row.append(open);
+  if (key) {
+    const del = make('button', 'square');
+    del.append(icon('trash'));
+    del.title = '템플릿 삭제';
+    del.setAttribute('aria-label', del.title);
+    del.onclick = async () => {
+      if (!del.dataset.confirm) {
+        del.dataset.confirm = 'yes';
+        del.className = 'warn';
+        del.textContent = '삭제 확인';
+        return;
+      }
+      try {
+        await window.orca.storage.delete(key);
+        row.remove();
+      } catch {
+        $('templateNote').textContent = '삭제하지 못했습니다.';
+      }
+    };
+    row.append(del);
+  }
+  return row;
+}
+async function savedTemplates() {
+  $('mine').replaceChildren();
+  try {
+    const store = window.orca.storage;
+    const keys = (await store.keys()).filter((k) => k.startsWith(templatePrefix));
+    const items = await Promise.all(
+      keys.map(async (key) => {
+        const record = await store.get(key);
+        if (!record) return null;
+        try {
+          return templateItem(record.name, F.parse(record.flow), key);
+        } catch {
+          return null;
+        }
+      })
+    );
+    $('mine').replaceChildren(...items.filter(Boolean));
+  } catch {
+    $('templateNote').textContent = '템플릿 저장소를 읽지 못했습니다.';
+  }
+}
+$('templates').onclick = () => {
+  $('templateNote').textContent = '';
+  $('templateName').value = '';
+  $('builtins').replaceChildren(...F.presets.map(([name], i) => templateItem(name, F.preset(i))));
+  showDialog('libraryDialog');
+  treeMenu();
+  savedTemplates();
+};
+$('saveTemplate').onclick = async () => {
+  const name = $('templateName').value.trim(),
+    note = $('templateNote');
+  if (!name) {
+    note.textContent = '템플릿 이름을 입력하세요.';
+    return;
+  }
+  try {
+    const flow = F.parse(graph);
+    flow.goal = '';
+    $('saveTemplate').disabled = true;
+    await window.orca.storage.set(templatePrefix + uid(), { name, flow });
+    $('templateName').value = '';
+    note.textContent = name + ' 저장 완료';
+    await savedTemplates();
+  } catch {
+    note.textContent = '저장하지 못했습니다. 저장 공간을 확인하세요.';
+  } finally {
+    $('saveTemplate').disabled = false;
+  }
+};
+let saveRequest = null,
+  saving = false,
+  saveRound = 0,
+  nameDelay;
+const savedNames = new Map();
+function forProject(key) {
+  const row = activeTree
+    ? { key: activeTree, workspace: key, name: routing.summary(), flow: F.clone(graph) }
+    : null;
+  const selectedTrees = [...trees.values()].filter((t) => t.workspace === key && t.key !== activeTree);
+  if (row) selectedTrees.push(row);
+  if (!selectedTrees.length) return F.clone(graph);
+  // Do not export another project's working draft or session identity.
+  return { version: 2, base: F.clone(graph), trees: selectedTrees };
+}
+async function prepareSave() {
+  const round = ++saveRound,
+    project = routing.project();
+  $('saveConfirm').disabled = true;
+  saveRequest = null;
+  $('saveResult').textContent = '';
+  if (!project) {
+    $('savePath').textContent = '먼저 프로젝트를 지정하세요.';
+    return;
+  }
+  const name = $('saveName')
+    .value.trim()
+    .replace(/\.agoal$/i, '');
+  $('savePath').textContent = '경로와 브랜치 확인 중…';
+  try {
+    const r = await rpc('project.prepare', { workspace: project.workspace, name });
+    if (round !== saveRound || !$('saveDialog').open) return;
+    if (r.error) {
+      $('savePath').textContent = r.error;
+      return;
+    }
+    $('savePath').textContent =
+      r.file + '\n' + r.remote + ' / ' + r.branch + (r.exists ? ' · 기존 파일을 갱신합니다.' : ' · 새 파일');
+    saveRequest = { name, workspace: project.workspace, token: r.token };
+    $('saveConfirm').disabled = false;
+  } catch {
+    if (round === saveRound) $('savePath').textContent = '프로젝트 정보를 읽을 수 없습니다.';
+  }
+}
+$('export').onclick = () => {
+  const p = routing.project();
+  if (!p) {
+    routing.focus();
+    return message('저장할 프로젝트를 먼저 지정하세요.');
+  }
+  $('saveTarget').textContent = p.project;
+  $('saveName').value = savedNames.get(p.workspace) || 'workflow';
+  showDialog('saveDialog');
+  prepareSave();
+};
+$('saveName').oninput = () => {
+  saveRound++;
+  clearTimeout(nameDelay);
+  saveRequest = null;
+  $('saveConfirm').disabled = true;
+  nameDelay = setTimeout(prepareSave, 350);
+};
+$('saveDialog').oncancel = (e) => {
+  if (saving) e.preventDefault();
+};
+$('saveDialog').onclose = () => {
+  saveRound++;
+  clearTimeout(nameDelay);
+  saveRequest = null;
+};
+$('saveConfirm').onclick = async () => {
+  const request = saveRequest;
+  if (!request || saving || request.workspace !== routing.project()?.workspace) return;
+  saving = true;
+  saveRequest = null;
+  $('saveName').disabled = $('saveConfirm').disabled = true;
+  for (const b of $('saveDialog').querySelectorAll('.close')) b.disabled = true;
+  $('saveResult').textContent = '파일 저장과 원격 반영을 확인하고 있습니다…';
+  try {
+    const r = await window.orca.plugin.request(
+      'project.save',
+      { ...request, confirmed: true, data: forProject(request.workspace) },
+      { timeoutMs: 100000 }
+    );
+    if (r.error) {
+      $('saveResult').textContent = r.error;
+      return;
+    }
+    savedNames.set(request.workspace, request.name);
+    $('saveResult').textContent =
+      (r.unchanged ? '변경 사항 없음' : '커밋 및 푸시 확인') + ' · ' + r.commit.slice(0, 8);
+  } catch {
+    $('saveResult').textContent = '저장 결과를 확인할 수 없습니다. 프로젝트 Git 상태를 확인하세요.';
+  } finally {
+    saving = false;
+    $('saveName').disabled = false;
+    for (const b of $('saveDialog').querySelectorAll('.close')) b.disabled = false;
+  }
+};
+const rpc = (name, data = null) => window.orca.plugin.request(name, data, { timeoutMs: 35000 });
+function updateConfirmation() {
+  $('confirm').disabled =
+    busy ||
+    sent ||
+    !destination ||
+    (!$('consent').hidden && !$('allowPush').checked) ||
+    (!$('groupConsent').hidden && !$('allowAll').checked);
+  for (const id of ['allowPush', 'allowAll', 'changeTarget']) $(id).disabled = busy || sent;
+  for (const b of $('sendDialog').querySelectorAll('.close')) b.disabled = busy;
+}
+function chooseTarget() {
+  if (busy) return;
+  $('sendDialog').close();
+  drawer();
+  routing.focus();
+  message('프로젝트와 수신 세션을 캔버스에서 선택하세요.');
+}
+function preview(copyOnly) {
+  destination = routing.snapshot();
+  if (!copyOnly && !destination) return chooseTarget();
+  try {
+    staged = F.parse(graph);
+    $('output').value = F.compile(staged);
+  } catch (e) {
+    message(e.message);
+    if (!graph.goal.trim()) $('goal').focus();
+    return;
+  }
+  busy = sent = false;
+  tickets = [];
+  $('check').hidden = true;
+  $('delivery').textContent = '';
+  const all = destination?.scope === 'workspace',
+    list = destination?.targets || [];
+  $('allowPush').checked = $('allowAll').checked = false;
+  $('groupConsent').hidden = !all;
+  $('consent').hidden = !staged.nodes.some((n) => n.type === 'Push');
+  $('recipientInfo').replaceChildren(
+    make(
+      'b',
+      '',
+      list.length
+        ? (all ? '프로젝트 전체 · ' + list.length + '개' : '특정 세션 1개') + '  /  ' + list[0].project
+        : '수신 세션 미지정 · 복사만 가능'
+    )
+  );
+  for (const s of list)
+    $('recipientInfo').append(
+      textPair([s.branch, routing.name(s), s.title].filter(Boolean).join(' · '), s.id)
+    );
+  $('confirm').replaceChildren(
+    icon('send'),
+    all ? '전체 ' + list.length + '개 세션에 전달' : '선택한 세션에 전달'
+  );
+  updateConfirmation();
+  showDialog('sendDialog');
+  if (copyOnly) $('output').focus();
+}
+$('deliver').onclick = () => preview(false);
+$('preview').onclick = () => preview(true);
+$('changeTarget').onclick = chooseTarget;
+$('allowAll').onchange = $('allowPush').onchange = updateConfirmation;
+$('sendDialog').oncancel = (e) => {
+  if (busy) e.preventDefault();
+};
+$('copy').onclick = async () => {
+  $('output').focus();
+  $('output').select();
+  try {
+    if (document.execCommand('copy')) {
+      $('delivery').textContent = '지시문을 복사했습니다.';
+      return;
+    }
+    await navigator.clipboard.writeText($('output').value);
+    $('delivery').textContent = '지시문을 복사했습니다.';
+  } catch {
+    $('delivery').textContent = '전체 지시문을 선택했습니다. Ctrl+C로 복사하세요.';
+  }
+};
+function receiptText() {
+  $('delivery').textContent = tickets.map((t) => t.name + ' · ' + t.note).join('\n');
+}
+$('confirm').onclick = async () => {
+  if (!destination || busy || sent || $('confirm').disabled || !staged) return;
+  busy = true;
+  updateConfirmation();
+  $('delivery').textContent = '수신 세션을 다시 확인하는 중…';
+  const { scope, targets, workspace } = destination;
+  try {
+    const result = await rpc('deliver', {
+      operation: uid(),
+      flow: staged,
+      preview: $('output').value,
+      scope,
+      workspace,
+      recipients: targets.map(({ id, key }) => ({ id, key })),
+      approved: true,
+      allowPush: $('allowPush').checked,
+      allowAll: $('allowAll').checked
+    });
+    if (result.error) {
+      sent = !!result.stale;
+      $('delivery').textContent = result.error;
+      if (result.stale) routing.load();
+      return;
+    }
+    sent = true;
+    tickets = targets.map((s) => {
+      const r = result.results.find((a) => a.id === s.id);
+      return {
+        name: routing.identity(s),
+        id: r?.requestId,
+        note: r?.accepted ? '전달 접수' : r?.error || '수신 여부 미확인'
+      };
+    });
+    $('check').hidden = !tickets.some((t) => t.id);
+    receiptText();
+  } catch {
+    sent = true;
+    $('delivery').textContent = '수신 여부가 불확실합니다. 재전송 전에 대상 채팅을 확인하세요.';
+  } finally {
+    busy = false;
+    updateConfirmation();
+  }
+};
+$('check').onclick = async () => {
+  const batch = tickets;
+  $('check').disabled = true;
+  try {
+    await Promise.all(
+      batch
+        .filter((t) => t.id)
+        .map(async (t) => {
+          try {
+            const r = await rpc('receipt', { id: t.id });
+            const labels = {
+              timed_out: '대기 또는 진행 중',
+              refused: '수신 거절',
+              fenced: '대화 교체됨',
+              unproven: '응답 상태 불명',
+              done:
+                r.outcome === 'success'
+                  ? '에이전트 응답 완료 · 채팅에서 결과 확인'
+                  : '대화 턴 종료 · ' + (r.outcome || '결과 확인 필요')
+            };
+            t.note = r.error || labels[r.status] || '응답 상태 확인 필요';
+          } catch {
+            t.note = '상태 조회 실패';
+          }
+        })
+    );
+    if (batch === tickets) receiptText();
+  } finally {
+    $('check').disabled = false;
+  }
+};
+function replace(text, first = false) {
+  routing.cancelPick();
+  clearGesture();
+  if ($('saveDialog').open && !saving) $('saveDialog').close();
+  if ($('sendDialog').open && !busy) $('sendDialog').close();
+  if ($('libraryDialog').open) $('libraryDialog').close();
+  let invalid = false;
+  activeTree = '';
+  trees = new Map();
+  try {
+    const raw = text.trim() ? JSON.parse(text) : F.preset(0);
+    if (raw?.version === 2) {
+      for (const row of raw.trees) {
+        if (
+          typeof row.key !== 'string' ||
+          !/^(one|workspace):[a-f0-9]{24}$/.test(row.key) ||
+          trees.has(row.key) ||
+          typeof row.name !== 'string'
+        )
+          throw Error();
+        if (!/^[a-f0-9]{24}$/.test(row.workspace)) throw Error();
+        trees.set(row.key, {
+          key: row.key,
+          workspace: row.workspace,
+          name: row.name.slice(0, 300),
+          flow: F.parse(row.flow)
+        });
+      }
+      graph = F.parse(raw.base);
+    } else graph = F.parse(raw);
+  } catch {
+    invalid = true;
+    trees.clear();
+    graph = F.preset(4);
+  }
+  base = F.clone(graph);
+  locked = invalid || doc.readOnly;
+  for (const id of [
+    'goal',
+    'label',
+    'prompt',
+    'done',
+    'vcs',
+    'reset',
+    'starter',
+    'rebuild',
+    'ordered',
+    'adaptive'
+  ])
+    $(id).disabled = locked;
+  for (const tile of $('palette').children) if (tile.tagName === 'BUTTON') tile.disabled = locked;
+  for (const id of ['export', 'templates', 'deliver', 'preview']) $(id).disabled = invalid;
+  undo = [];
+  redo = [];
+  link = null;
+  typing = '';
+  const view = first ? window.orca.document.getViewState?.() : null;
+  assignmentKey = view?.assignmentKey || null;
+  routing.resetPositions(view?.boxes);
+  selected = graph.nodes.find((n) => n.id === view?.selected)?.id || graph.nodes[0]?.id || null;
+  if (
+    view?.automatic === false &&
+    [view.viewport?.x, view.viewport?.y, view.viewport?.z].every(Number.isFinite) &&
+    view.viewport.z >= 0.04 &&
+    view.viewport.z <= 2.5
+  ) {
+    automatic = false;
+    viewport = { ...view.viewport };
+    transform();
+  } else fit();
+  render();
+  routing.load(assignmentKey);
+  if (invalid) {
+    $('health').textContent = '문서 형식 오류 · 원본을 유지합니다. 텍스트 편집기로 확인하세요.';
+    $('empty').hidden = true;
+  }
+}
+async function boot() {
+  buildPalette();
+  doc = await window.orca.document.session({ debounceMs: 120 });
+  replace(doc.value, true);
+  doc.onReplace((text) => replace(text));
+  new ResizeObserver(() => {
+    if (automatic) fit();
+  }).observe(canvas);
+}
+boot().catch(() => {
+  $('health').textContent = 'Orca 문서에 연결하지 못했습니다. 탭을 다시 열어 주세요.';
+});
