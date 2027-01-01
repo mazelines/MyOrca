@@ -90,7 +90,7 @@ function rememberView() {
     viewport,
     selected: [...selected],
     automatic,
-    assignmentKey,
+    assignmentKey: assignmentKey && { pins: assignmentKey.pins, workspace: assignmentKey.workspace },
     boxes: routing.boxes
   });
 }

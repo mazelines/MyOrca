@@ -71,6 +71,32 @@ const GoalFlow = (() => {
     LIMIT = 12000;
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,60}$/.test(id);
+  const validWorkspace = (key) => typeof key === 'string' && /^[a-f0-9]{24}$/.test(key);
+  const validTreeKey = (key, workspace) =>
+    validWorkspace(workspace) &&
+    typeof key === 'string' &&
+    (key === 'workspace:' + workspace || /^one:[a-f0-9]{24}$/.test(key));
+  const MAX_PROJECTS = 100;
+  // Only opaque project keys may cross the document boundary. An explicit empty list
+  // means the user unpinned the projects even if some session trees still exist.
+  function registration(raw, oldView) {
+    const explicit = raw.version === 2 && Object.hasOwn(raw, 'pins');
+    const legacy = !explicit && raw.version === 2 ? [...new Set(raw.trees.map((row) => row.workspace))] : [];
+    const fallback = Array.isArray(oldView?.pins) ? oldView.pins.filter(validWorkspace) : [];
+    // Old files can have more historical trees than slots in the project list.
+    const keys = explicit ? raw.pins : (legacy.length ? legacy : fallback).slice(0, MAX_PROJECTS);
+    requireThat(
+      Array.isArray(keys) && keys.length <= MAX_PROJECTS && keys.every(validWorkspace),
+      '프로젝트 등록 목록을 확인하세요.'
+    );
+    const pins = [...new Set(keys)];
+    const active = explicit ? raw.workspace : oldView?.workspace;
+    return { pins, workspace: pins.includes(active) ? active : pins[0] || '' };
+  }
+  function projectDocument(base, trees, workspace) {
+    requireThat(validWorkspace(workspace), '프로젝트를 확인하세요.');
+    return { version: 2, base, trees, pins: [workspace], workspace };
+  }
   function requireThat(ok, message) {
     if (!ok) throw new Error(message);
   }
@@ -307,6 +333,24 @@ const GoalFlow = (() => {
     requireThat(text.length <= LIMIT, '지시문이 너무 깁니다. 12,000자 이내로 줄여 주세요.');
     return text;
   }
-  return { catalog, MAX, clone, parse, node, connect, moveInputs, plan, arrange, preset, presets, compile };
+  return {
+    catalog,
+    MAX,
+    MAX_PROJECTS,
+    validWorkspace,
+    validTreeKey,
+    registration,
+    projectDocument,
+    clone,
+    parse,
+    node,
+    connect,
+    moveInputs,
+    plan,
+    arrange,
+    preset,
+    presets,
+    compile
+  };
 })();
 if (typeof module !== 'undefined') module.exports = GoalFlow;

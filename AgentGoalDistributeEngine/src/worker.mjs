@@ -146,21 +146,32 @@ export function dispatcher(run = cli) {
   }
   async function directory(input) {
     const ids = Array.isArray(input?.ids) ? input.ids : [];
-    const pins = Array.isArray(input?.pins) ? input.pins : [];
-    if (!ids.length && !pins.length) return { sessions: [], projects: [], matched: [] };
+    const pins = new Set(
+      Array.isArray(input?.pins) ? input.pins.filter(Flow.validWorkspace).slice(0, Flow.MAX_PROJECTS) : []
+    );
+    if (!ids.length && !pins.size) return { sessions: [], projects: [], matched: [] };
     const incoming = new Set(ids.filter((id) => typeof id === 'string' && id.length <= 2048).slice(0, 100));
     const registryRows = await registry();
     const matched = registryRows
       .filter((p) => incoming.has(p.repoId) || incoming.has(p.workspace) || incoming.has(p.root))
       .map((p) => p.workspace);
     const projects = registryRows
-      .filter((p) => matched.includes(p.workspace) || pins.includes(p.workspace))
+      .filter((p) => matched.includes(p.workspace) || pins.has(p.workspace))
       .map(({ project, workspace }) => ({ project, workspace }));
     const chosen = matched[0] || input.workspace;
     const selected = registryRows.find(
       (p) => p.workspace === chosen && projects.some((row) => row.workspace === chosen)
     );
-    return { sessions: selected ? await projectSessions(selected) : [], projects, matched };
+    // Project registration and project saves still work when the chat CLI is unavailable.
+    const result = { sessions: [], projects, matched };
+    if (selected) {
+      try {
+        result.sessions = await projectSessions(selected);
+      } catch {
+        result.sessionsUnavailable = true;
+      }
+    }
+    return result;
   }
   async function deliver(current, text) {
     try {

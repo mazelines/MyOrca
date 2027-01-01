@@ -19,12 +19,13 @@ async function stat(path) {
   }
 }
 function serialize(data, workspace) {
-  if (data?.version !== 2) return JSON.stringify(Flow.parse(data), null, 2) + '\n';
   const keys = new Set();
-  const trees = data.trees.map((row) => {
+  const rows = data?.version === 2 ? data.trees : [];
+  ensure(Array.isArray(rows), '세션 트리 목록을 확인하세요.');
+  const trees = rows.map((row) => {
     ensure(
-      row.workspace === workspace &&
-        /^(one|workspace):[a-f0-9]{24}$/.test(row.key) &&
+      row?.workspace === workspace &&
+        Flow.validTreeKey(row.key, workspace) &&
         !keys.has(row.key) &&
         typeof row.name === 'string' &&
         row.name.length <= 300,
@@ -33,7 +34,17 @@ function serialize(data, workspace) {
     keys.add(row.key);
     return { key: row.key, workspace, name: row.name, flow: Flow.parse(row.flow) };
   });
-  return JSON.stringify({ version: 2, base: Flow.parse(data.base), trees }, null, 2) + '\n';
+  // The confirmed destination is authoritative, even for a draft with no session tree.
+  const base = Flow.parse(data?.version === 2 ? data.base : data);
+  return Flow.projectDocument(base, trees, workspace);
+}
+function matchesLegacy(previous, next) {
+  // Allow only a lossless registration upgrade. Never drop unknown fields or existing pins.
+  if (previous?.version === 1)
+    return !next.trees.length && JSON.stringify(previous) === JSON.stringify(next.base);
+  if (previous?.version !== 2) return false;
+  const { base, trees } = next;
+  return JSON.stringify(previous) === JSON.stringify({ version: 2, base, trees });
 }
 async function git(root, ...args) {
   try {
@@ -126,13 +137,17 @@ export function projectSaver(registry) {
     try {
       const { root, file, dir, relative, branch, remote, ref, head, token, prev } = await inspect(input);
       ensure(token === input.token, '저장 대상이나 파일이 변경되었습니다. 다시 확인하세요.');
-      const text = serialize(input.data, workspace);
+      const data = serialize(input.data, workspace);
+      const text = JSON.stringify(data, null, 2) + '\n';
       const g = (...args) => git(root, ...args);
       // A Ctrl+S in the editor may have saved the same document in compact JSON.
-      let same = false;
+      let same = false,
+        upgrade = false;
       if (prev) {
         try {
-          same = JSON.stringify(JSON.parse(prev.toString('utf8')), null, 2) + '\n' === text;
+          const previous = JSON.parse(prev.toString('utf8'));
+          same = JSON.stringify(previous, null, 2) + '\n' === text;
+          upgrade = !same && matchesLegacy(previous, data);
         } catch {
           /* The normal dirty-file check will protect a manual edit. */
         }
@@ -156,12 +171,12 @@ export function projectSaver(registry) {
         const dirty = await g('status', '--porcelain', '--untracked-files=all', '--', relative);
         if (same && !dirty) return { unchanged: true, file, branch, commit: head };
         ensure(
-          !dirty || same,
+          !dirty || same || upgrade,
           '이 파일에 별도 변경이 있습니다. 다른 이름을 사용하거나 먼저 기존 변경을 정리하세요.'
         );
         if (dirty && (await g('diff', '--cached', '--name-only', '--', relative)))
           ensure(
-            !(await g('diff', '--name-only', '--', relative)),
+            !upgrade && !(await g('diff', '--name-only', '--', relative)),
             'Goal 파일의 스테이징 내용이 다릅니다. 먼저 변경을 정리하세요.'
           );
         ensure(

@@ -6,10 +6,16 @@ let staged = null,
   sent = false,
   tickets = [];
 let base,
+  documentVersion = 1,
   activeTree = '',
   trees = new Map();
-function savedDocument() {
-  return trees.size ? { version: 2, base, trees: [...trees.values()] } : base;
+function saveDocument() {
+  if (locked) return;
+  const projects = routing.registration();
+  // Once upgraded, keep explicit empty pins so a removed registration stays removed.
+  if (trees.size || projects.pins.length) documentVersion = 2;
+  const data = documentVersion === 2 ? { version: 2, base, trees: [...trees.values()], ...projects } : base;
+  doc.change(JSON.stringify(data) + '\n');
 }
 function saveTree() {
   if (!activeTree) base = F.clone(graph);
@@ -22,7 +28,7 @@ function saveTree() {
       flow: F.clone(graph)
     });
   }
-  doc.change(JSON.stringify(savedDocument()) + '\n');
+  saveDocument();
   routing.markTrees();
 }
 function switchTree(key) {
@@ -186,9 +192,8 @@ function forProject(key) {
     : null;
   const selectedTrees = [...trees.values()].filter((t) => t.workspace === key && t.key !== activeTree);
   if (row) selectedTrees.push(row);
-  if (!selectedTrees.length) return F.clone(graph);
   // Do not export another project's working draft or session identity.
-  return { version: 2, base: F.clone(graph), trees: selectedTrees };
+  return F.projectDocument(F.clone(graph), selectedTrees, key);
 }
 async function prepareSave() {
   const round = ++saveRound,
@@ -438,20 +443,17 @@ function replace(text, first = false) {
   if ($('sendDialog').open && !busy) $('sendDialog').close();
   if ($('libraryDialog').open) $('libraryDialog').close();
   let invalid = false;
+  const view = first ? window.orca.document.getViewState?.() : null;
+  assignmentKey = null;
   activeTree = '';
   trees = new Map();
   try {
     const raw = text.trim() ? JSON.parse(text) : F.preset(0);
     if (raw?.version === 2) {
+      if (!Array.isArray(raw.trees)) throw Error();
       for (const row of raw.trees) {
-        if (
-          typeof row.key !== 'string' ||
-          !/^(one|workspace):[a-f0-9]{24}$/.test(row.key) ||
-          trees.has(row.key) ||
-          typeof row.name !== 'string'
-        )
+        if (!F.validTreeKey(row.key, row.workspace) || trees.has(row.key) || typeof row.name !== 'string')
           throw Error();
-        if (!/^[a-f0-9]{24}$/.test(row.workspace)) throw Error();
         trees.set(row.key, {
           key: row.key,
           workspace: row.workspace,
@@ -461,6 +463,8 @@ function replace(text, first = false) {
       }
       graph = F.parse(raw.base);
     } else graph = F.parse(raw);
+    documentVersion = raw.version;
+    assignmentKey = F.registration(raw, view?.assignmentKey);
   } catch {
     invalid = true;
     trees.clear();
@@ -487,8 +491,6 @@ function replace(text, first = false) {
   redo = [];
   link = null;
   typing = '';
-  const view = first ? window.orca.document.getViewState?.() : null;
-  assignmentKey = view?.assignmentKey || null;
   routing.resetPositions(view?.boxes);
   const valid = new Set([...graph.nodes.map((n) => n.id), ...Object.keys(routing.boxes).map(routeKey)]);
   selected = Array.isArray(view?.selected)
@@ -505,7 +507,7 @@ function replace(text, first = false) {
     transform();
   } else fit();
   render();
-  routing.load(assignmentKey);
+  routing.restore(assignmentKey);
   if (invalid) {
     $('health').textContent = '문서 형식 오류 · 원본을 유지합니다. 텍스트 편집기로 확인하세요.';
     $('empty').hidden = true;

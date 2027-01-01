@@ -68,6 +68,47 @@ test('reopening documents never restores a destination or push confirmation', ()
   assert.throws(() => Flow.parse({ ...d, goal: 'ignored\0text' }));
   assert.throws(() => Flow.parse({ ...d, nodes: [{ ...d.nodes[0], type: '__proto__' }] }));
 });
+test('project pins survive save and replacement without inheriting recipients or view state', async () => {
+  const a = 'a'.repeat(24),
+    b = 'b'.repeat(24);
+  const oldView = { workspace: a, pins: [a], scope: 'workspace', keys: ['old'] };
+  const host = mockEditorHost({ text: JSON.stringify(example()) });
+  const doc = await host.orca.document!.session<string>({ debounceMs: 120 });
+  const data = { ...Flow.projectDocument(example(), [], b), pins: [a, b, a] };
+  doc.change(JSON.stringify(data));
+  await host.flush();
+  const stored = JSON.parse(host.text);
+  assert.deepEqual(Flow.registration({ ...stored, keys: ['forged'], allowPush: true }, oldView), {
+    pins: [a, b],
+    workspace: b
+  });
+  host.replace(JSON.stringify({ ...stored, pins: [], workspace: '' }));
+  await host.flush();
+  assert.deepEqual(Flow.registration(JSON.parse(doc.value), oldView), { pins: [], workspace: '' });
+  doc.dispose();
+  host.dispose();
+});
+test('legacy tree projects are inferred only without explicit pins and invalid IDs are rejected', () => {
+  const a = 'a'.repeat(24),
+    b = 'b'.repeat(24);
+  const legacy = { version: 2, trees: [a, a, b].map((workspace) => ({ workspace })) };
+  assert.deepEqual(Flow.registration(legacy), { pins: [a, b], workspace: a });
+  assert.deepEqual(Flow.registration({ ...legacy, pins: [], workspace: a }), { pins: [], workspace: '' });
+  assert.deepEqual(Flow.registration({ ...legacy, pins: [b], workspace: a }), { pins: [b], workspace: b });
+  assert.deepEqual(Flow.registration(example()), { pins: [], workspace: '' });
+  assert.deepEqual(Flow.registration(example(), { pins: [a, 'invalid'], keys: ['private'] }), {
+    pins: [a],
+    workspace: a
+  });
+  for (const pins of [null, a, ['../path'], [a.toUpperCase()], [false], Array(Flow.MAX_PROJECTS + 1).fill(a)])
+    assert.throws(() => Flow.registration({ ...legacy, pins }), /등록 목록/);
+  const many = Array.from({ length: Flow.MAX_PROJECTS + 1 }, (_, i) => ({
+    workspace: i.toString(16).padStart(24, '0')
+  }));
+  assert.equal(Flow.registration({ version: 2, trees: many }).pins.length, Flow.MAX_PROJECTS);
+  assert(!Flow.validTreeKey('workspace:' + b, a));
+  assert(Flow.validTreeKey('workspace:' + a, a));
+});
 test('push is explicitly Git, SVN or auto and release only builds', () => {
   const d = example(3);
   assert.match(Flow.compile(d), /SVN이면 커밋/);
@@ -237,6 +278,24 @@ test('register projects by repo ID, keep sibling branches together, exclude bots
   assert.equal(result.sessions.length, 2);
   assert.equal(result.sessions[1].branch, 'feature');
   assert.equal(result.sessions[0].id, agent.orcaSessionId);
+});
+test('a chat outage preserves known projects and unknown pins cannot query sessions', async () => {
+  let calls = 0;
+  const service = worker.dispatcher(async (...args: string[]) => {
+    if (args[0] === 'repo') return { repos: [repo] };
+    if (args[0] === 'worktree') return { worktrees: [main] };
+    calls++;
+    throw Error('chat offline');
+  });
+  const [{ workspace }] = await service.registry();
+  const other = 'f'.repeat(24);
+  assert.deepEqual((await service.directory({ pins: [other, repo.path], workspace })).projects, []);
+  assert.equal(calls, 0);
+  const result = await service.directory({ pins: [workspace, other], workspace });
+  assert.deepEqual(result.projects, [{ workspace, project: repo.displayName }]);
+  assert.deepEqual(result.sessions, []);
+  assert.equal(result.sessionsUnavailable, true);
+  assert.equal(calls, 1);
 });
 test('a workspace that is now a bot cannot receive a previously prepared Goal', async () => {
   const { input, agent } = await fixture();

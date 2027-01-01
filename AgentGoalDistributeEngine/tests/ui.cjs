@@ -162,6 +162,94 @@ async function testSelection(page, { loc, click, file, size, drag, snap }) {
   console.log('UI: Ctrl selection, marquee, group move, routing, cancellation and undo/redo OK');
 }
 
+async function testReopen(page, { loc, click }) {
+  const a = 'a'.repeat(24),
+    b = 'd'.repeat(24);
+  const base = Flow.preset(0);
+  const file = () => page.evaluate(() => JSON.parse(window.file));
+  const replace = (data) => page.evaluate((value) => window.replaceFile(JSON.stringify(value)), data);
+  const open = { version: 2, base, trees: [], pins: [a, b], workspace: b };
+  const legacy = {
+    version: 2,
+    base,
+    trees: [{ key: 'one:' + 'b'.repeat(24), name: 'test', workspace: a, flow: base }]
+  };
+  await page.setViewportSize({ width: 1420, height: 860 });
+  await page.evaluate((workspace) => {
+    const request = window.orca.plugin.request;
+    window.orca.plugin.request = async (name, input) => {
+      if (name !== 'sessions') return request(name, input);
+      const result = await request(name, input);
+      if (window.offline) throw Error('offline');
+      if (window.delay)
+        await new Promise((resolve) => {
+          window.resumeLookup = resolve;
+        });
+      if (!window.missing) result.projects.push({ workspace, project: 'Second' });
+      return result;
+    };
+  }, b);
+  await replace({ ...open, scope: 'workspace', keys: ['test1'], allowPush: true });
+  await loc('.projectRow[aria-pressed=true]').waitFor();
+  assert.equal(await loc('.projectRow').count(), 2);
+  assert.match(await loc('.projectRow[aria-pressed=true]').textContent(), /Second/);
+  assert.equal(await loc('.sessionRow').count(), 0);
+  await click('#export');
+  await click('#saveConfirm');
+  assert.deepEqual(await page.evaluate(() => window.savedRequest.data), { ...open, pins: [b] });
+  await click('#saveDialog .dialogActions .close');
+  await click('.projectItem:first-child .projectRow');
+  assert.deepEqual(await file(), { ...open, workspace: a });
+  await click('.projectItem:last-child .square');
+  const single = { ...open, pins: [a], workspace: a };
+  assert.deepEqual(await file(), single);
+  await replace(legacy);
+  await loc('.sessionRow').first().waitFor();
+  assert.equal(await loc('.projectRow').count(), 1);
+  assert.equal(await loc('.sessionRow[aria-pressed=true]').count(), 0);
+  await click('.projectItem .square');
+  assert.deepEqual(await file(), { ...legacy, pins: [], workspace: '' });
+  await replace(await file());
+  assert.equal(await loc('.projectRow').count(), 0);
+  await loc('#filter').fill('OrcaCustom');
+  await click('.projectRow');
+  assert.deepEqual(await file(), { ...legacy, pins: [a], workspace: a });
+  await page.evaluate(() => (window.missing = true));
+  await replace(open);
+  assert.match(await loc('.projectRow:disabled').textContent(), /확인 필요/);
+  assert.equal(await loc('.sessionRow').count(), 0);
+  await page.evaluate(() => (window.offline = true));
+  await click('#refresh');
+  assert.equal(await loc('.projectRow:disabled').count(), 2);
+  await loc('#goal').fill('offline edit');
+  assert.deepEqual(await file(), { ...open, base: { ...base, goal: 'offline edit' } });
+  await page.evaluate(() => {
+    window.missing = window.offline = false;
+  });
+  await click('#refresh');
+  assert.match(await loc('.projectRow[aria-pressed=true]').textContent(), /Second/);
+  await page.evaluate(() => (window.delay = true));
+  await replace(single);
+  await page.waitForFunction(() => !!window.resumeLookup);
+  await replace(base);
+  await page.evaluate(() => window.resumeLookup());
+  assert.equal(await loc('.sessionRow, .projectRow').count(), 0);
+  const changes = await page.evaluate(() => window.changes);
+  for (const invalid of [
+    { ...single, pins: ['../repo'] },
+    { ...legacy, trees: [{ ...legacy.trees[0], key: 'workspace:' + b }] }
+  ]) {
+    await replace(invalid);
+    assert(await loc('#goal').isDisabled());
+    assert(await loc('#deliver').isDisabled());
+  }
+  assert.equal(await page.evaluate(() => window.changes), changes);
+  assert.equal(await page.evaluate(() => window.sent.length), 1);
+  console.log(
+    'UI: scoped project save, legacy recovery, unpin, missing projects, offline retry and stale lookup OK'
+  );
+}
+
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -175,7 +263,8 @@ async function run() {
     await page.addInitScript((text) => {
       const saved = new Map();
       window.sent = [];
-      window.file = text;
+      window.file = sessionStorage.getItem('reopen') || text;
+      sessionStorage.removeItem('reopen');
       window.changes = 0;
       window.orca = {
         document: {
@@ -183,7 +272,7 @@ async function run() {
             window.view = structuredClone(value);
           },
           session: async () => ({
-            value: text,
+            value: window.file,
             readOnly: false,
             change(value) {
               window.changes++;
@@ -302,6 +391,19 @@ async function run() {
     assert.equal(await loc('.pickArea').count(), 0);
     assert.equal(await loc('.projectRow').count(), 1);
     assert.equal(await loc('.sessionRow').count(), 2);
+    // Close the tab before editing any node, and reopen from document bytes alone.
+    const workspace = 'a'.repeat(24);
+    assert.equal(await page.evaluate(() => window.changes), 1);
+    assert.deepEqual(
+      await page.evaluate(() => JSON.parse(window.file)),
+      Flow.projectDocument(Flow.preset(0), [], workspace)
+    );
+    await page.evaluate(() => sessionStorage.setItem('reopen', window.file));
+    await page.reload();
+    await loc('.sessionRow').first().waitFor();
+    assert.equal(await page.evaluate(() => window.changes), 0);
+    assert.equal(await loc('.projectRow[aria-pressed=true]').count(), 1);
+    assert.equal(await loc('.sessionRow[aria-pressed=true]').count(), 0);
     assert.match(await loc('.sessionRow:last-child').textContent(), /release/);
     assert.equal(await page.evaluate(() => window.sent.length), 0);
     assert.deepEqual(await file(), Flow.preset(0));
@@ -507,11 +609,11 @@ async function run() {
     assert(await loc('#rebuild').isDisabled());
     assert.equal(await loc('.node').count(), 0);
     await page.evaluate(() => window.replaceFile(JSON.stringify(window.savedRequest.data)));
-    assert.equal(await loc('.projectRow').count(), 0);
-    assert.equal(await loc('.sessionRow').count(), 0);
+    await loc('.sessionRow').first().waitFor();
+    assert.equal(await loc('.projectRow[aria-pressed=true]').count(), 1);
+    assert.equal(await loc('.sessionRow').count(), 2);
+    assert.equal(await loc('.sessionRow[aria-pressed=true]').count(), 0);
     assert.equal(await loc('#goal').inputValue(), '결제 재시도 시 중복 주문 방지');
-    await loc('#filter').fill('OrcaCustom');
-    await click('.projectRow');
     await click('.sessionRow:last-child');
     assert.deepEqual(await file(), review);
     await click('#rebuild');
@@ -530,6 +632,7 @@ async function run() {
     assert.equal(await loc('.projectRow').count(), 0);
     await page.evaluate(() => window.replaceFile(JSON.stringify(GoalFlow.preset(4))));
     assert.equal(await loc('.node').count(), 0);
+    await testReopen(page, { loc, click });
     assert.deepEqual(errors, []);
     console.log(
       'UI: drag/drop, edges, history, templates, targets, guarded send, status, compact and invalid documents OK'

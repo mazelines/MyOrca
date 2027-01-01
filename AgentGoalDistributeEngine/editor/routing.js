@@ -1,5 +1,5 @@
 'use strict';
-// These nodes describe this tab's destination. A .agoal file can never select a recipient.
+// Project registration belongs to the document. Recipients belong to the live tab.
 const routing = (() => {
   const boxes = {
     projectNode: { x: 0, y: -268, w: 304, h: 212 },
@@ -57,27 +57,58 @@ const routing = (() => {
     }
     rememberView();
   }
+  function changeProjects(next, active) {
+    const sameProject = active === workspace;
+    const changed = !sameProject || next.length !== pins.length || next.some((k, i) => k !== pins[i]);
+    pins = next;
+    workspace = active;
+    if (changed) saveDocument();
+    if (sameProject && !loading && !problem && groups.has(active)) {
+      // Unpinning a different project does not invalidate the current session roster.
+      for (const key of groups.keys()) if (!pins.includes(key)) groups.delete(key);
+      update();
+      return;
+    }
+    assignmentKey = sameProject ? { ...assignmentKey, pins } : { pins, workspace };
+    if (!sameProject) switchTree('');
+    load();
+  }
+  function register(key) {
+    if (!F.validWorkspace(key)) return;
+    if (!pins.includes(key) && pins.length >= F.MAX_PROJECTS)
+      return message('프로젝트는 최대 ' + F.MAX_PROJECTS + '개까지 등록할 수 있습니다.');
+    $('filter').value = '';
+    changeProjects([key, ...pins.filter((k) => k !== key)], key);
+  }
   function projectList() {
     const rows = [];
-    const sortKeys = pins.filter((key) => groups.has(key));
-    for (const key of sortKeys) {
+    const counts = new Map();
+    for (const [p] of groups.values()) counts.set(p.project, (counts.get(p.project) || 0) + 1);
+    for (const key of pins) {
       const list = groups.get(key);
-      const project = list[0].project;
+      const project = list?.[0].project;
       const el = make('button', 'projectRow');
-      el.setAttribute('aria-pressed', String(workspace === key));
-      const repeated = [...groups.values()].some((a) => a !== list && a[0].project === project);
-      const title = project + (repeated ? ' · ' + key.slice(-6) : '');
-      el.title = title;
-      el.append(make('span', '', title), make('small', '', workspace === key ? '선택됨' : ''));
+      el.disabled = loading || !list;
+      el.setAttribute('aria-pressed', String(!!list && workspace === key));
+      const repeated = counts.get(project) > 1;
+      const title = !list
+        ? (loading ? '조회 중…' : '확인 필요') + ' · ' + key.slice(-6)
+        : project + (repeated ? ' · ' + key.slice(-6) : '');
+      el.title = list ? title : '이 PC에서 프로젝트를 확인할 수 없습니다. 새로고침하거나 다시 등록하세요.';
+      el.append(make('span', '', title), make('small', '', list && workspace === key ? '선택됨' : ''));
       el.onclick = () => {
         if (workspace === key) return;
-        load({ workspace: key, scope: 'one', keys: [], pins });
+        changeProjects(pins, key);
       };
       const wrap = make('div', 'projectItem'),
         remove = make('button', 'square');
       remove.title = '캔버스에서 등록 해제';
       remove.append(icon('x'));
-      remove.onclick = () => load({ ...assignmentKey, pins: pins.filter((k) => k !== key) });
+      remove.disabled = loading;
+      remove.onclick = () => {
+        const next = pins.filter((k) => k !== key);
+        changeProjects(next, workspace === key ? next[0] || '' : workspace);
+      };
       wrap.append(el, remove);
       rows.push(wrap);
     }
@@ -158,40 +189,35 @@ const routing = (() => {
     targets = scope === 'workspace' ? group().filter((s) => s.id) : [];
     update();
   }
-  async function load(saved = assignmentKey, ids = []) {
+  async function load(saved = assignmentKey) {
     const run = ++serial;
     loading = true;
     problem = '';
     targets = [];
     groups = new Map();
     sessions = [];
-    workspace = '';
     scope = 'one';
     update();
     try {
-      const response =
-        ids.length || saved?.pins?.length
-          ? await rpc('sessions', { ids, pins: saved?.pins || [], workspace: saved?.workspace || '' })
-          : { sessions: [], projects: [] };
+      const response = pins.length
+        ? await rpc('sessions', { ids: [], pins, workspace })
+        : { sessions: [], projects: [] };
       if (run !== serial) return;
-      if (!Array.isArray(response.sessions)) throw Error();
-      sessions = response.sessions.filter((s) => s.workspace);
-      for (const p of response.projects || []) {
-        const members = sessions.filter((s) => s.workspace === p.workspace);
-        groups.set(p.workspace, members.length ? members.map((s) => ({ ...s, project: p.project })) : [p]);
+      if (!Array.isArray(response.sessions) || !Array.isArray(response.projects)) throw Error();
+      sessions = response.sessions.filter((s) => s.workspace === workspace && s.id);
+      for (const p of response.projects) {
+        if (!pins.includes(p.workspace)) continue;
+        groups.set(
+          p.workspace,
+          p.workspace === workspace && sessions.length
+            ? sessions.map((s) => ({ ...s, project: p.project }))
+            : [p]
+        );
       }
-      pins = (saved?.pins || []).filter((k) => groups.has(k));
-      if (ids.length) {
-        const matches = (response.matched || []).filter((k) => groups.has(k));
-        if (matches.length) {
-          pins = [...new Set([...matches, ...pins])].slice(0, 100);
-          saved = { workspace: matches[0], keys: [] };
-          $('filter').value = '';
-          message(matches.length + '개 프로젝트 등록 · 수신 세션을 선택하세요.');
-        } else message('프로젝트를 찾지 못했습니다. 이름을 검색해 등록하세요.');
-      }
-      if (saved && pins.includes(saved.workspace) && groups.has(saved.workspace)) {
-        workspace = saved.workspace;
+      if (workspace && !groups.has(workspace))
+        problem = '저장된 프로젝트를 찾을 수 없습니다. 새로고침하거나 다시 등록하세요.';
+      else if (response.sessionsUnavailable) problem = '세션 조회 실패 · 새로고침해 주세요.';
+      if (saved && groups.has(workspace)) {
         const keys = Array.isArray(saved.keys) ? saved.keys : [];
         const next = group().filter((s) => keys.includes(s.key));
         if (
@@ -207,6 +233,7 @@ const routing = (() => {
         message('세션 구성이 달라졌습니다. 대상을 다시 선택하세요.');
     } catch {
       if (run !== serial) return;
+      groups.clear();
       problem = '세션 조회 실패 · 새로고침해 주세요.';
     }
     if (run !== serial) return;
@@ -333,15 +360,7 @@ const routing = (() => {
           const title = textPair(p.project, p.root);
           title.className = 'choiceName';
           el.append(title, icon('plus'));
-          el.onclick = () => {
-            $('filter').value = '';
-            load({
-              workspace: p.workspace,
-              scope: 'one',
-              keys: [],
-              pins: [...new Set([p.workspace, ...pins])]
-            });
-          };
+          el.onclick = () => register(p.workspace);
           return el;
         });
         $('projects').replaceChildren(
@@ -384,7 +403,7 @@ const routing = (() => {
       }
       if (result.state === 'drop') {
         cancelPick();
-        if (/^[a-f0-9]{24}$/.test(result.key)) load(assignmentKey, [result.key]);
+        register(result.key);
         return;
       }
       $('projectNode').classList.toggle('over', result.state === 'drag');
@@ -448,6 +467,17 @@ const routing = (() => {
     place,
     draw,
     load,
+    restore(saved) {
+      clearTimeout(searchTimer);
+      searchRun++;
+      $('filter').value = '';
+      pins = saved?.pins || [];
+      workspace = saved?.workspace || '';
+      return load(saved);
+    },
+    registration() {
+      return { pins: [...pins], workspace };
+    },
     focus,
     name,
     identity,
