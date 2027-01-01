@@ -4,7 +4,7 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 
 | 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
 | --- | --- | --- | --- |
-| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.2.0` | `1.4.328` |
+| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.2.1` | `1.4.328` |
 | 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
 | 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
