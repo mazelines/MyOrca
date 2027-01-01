@@ -472,6 +472,15 @@ footer button {
 #canvas.panning {
   cursor: grabbing;
 }
+#canvas.selecting {
+  cursor: crosshair;
+}
+#selectionRect {
+  position: absolute;
+  pointer-events: none;
+  border: 1px dashed var(--main);
+  background: color-mix(in srgb, var(--main) 10%, transparent);
+}
 #world,
 #nodes,
 #wires {
@@ -589,9 +598,12 @@ footer button {
 .node:hover {
   border-color: var(--tone);
 }
-.node.selected {
+.node.selected,
+.routeNode.selected {
+  outline: 2px solid var(--tone);
+  outline-offset: 1px;
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--tone) 16%, transparent),
+    0 0 0 5px color-mix(in srgb, var(--tone) 16%, transparent),
     var(--shadow);
 }
 .nodeHead {

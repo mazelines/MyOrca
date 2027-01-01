@@ -8,6 +8,160 @@ const Flow = require('../editor/flow.js');
 const initial = readFileSync(join(__dirname, '../templates/design.agoal'), 'utf8');
 assert.deepEqual(JSON.parse(initial), Flow.preset(0));
 
+async function testSelection(page, { loc, click, file, size, drag, snap }) {
+  const originalFlow = await file();
+  const box = await loc('#canvas').boundingBox();
+  const chosen = () =>
+    loc('.node.selected, .routeNode.selected').evaluateAll((nodes) => nodes.map((n) => n.dataset.id || n.id));
+  const selectMore = (s) => loc(s).click({ modifiers: ['Control'] });
+  const first = '[data-id="n1"]',
+    second = '[data-id="n2"]';
+  const originalText = await page.evaluate(() => window.file);
+  const edits = () => page.evaluate(() => window.changes);
+  const originalEdits = await edits();
+  await click(first);
+  await selectMore(second);
+  assert.deepEqual(await chosen(), ['n1', 'n2']);
+  assert.equal(await loc('.step.active').count(), 2);
+  assert(await loc('#fields').isHidden());
+  await selectMore(first);
+  assert.deepEqual(await chosen(), ['n2']);
+  await selectMore(first);
+  assert.equal(await page.evaluate(() => window.file), originalText);
+  assert.equal(await edits(), originalEdits);
+
+  // Dragging a selected member keeps the entire group, even with Ctrl still down.
+  const anchor = await size(first);
+  await page.mouse.move(...anchor);
+  await page.mouse.down();
+  await page.mouse.move(anchor[0] + 25, anchor[1] + 35, { steps: 5 });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await file(), originalFlow);
+  assert.equal(await edits(), originalEdits);
+  await page.keyboard.down('Control');
+  await drag(first, [anchor[0] + 30, anchor[1] - 18]);
+  await page.keyboard.up('Control');
+  const moved = await file();
+  assert.equal(await edits(), originalEdits + 1);
+  const dx = moved.nodes[1].x - originalFlow.nodes[1].x,
+    dy = moved.nodes[1].y - originalFlow.nodes[1].y;
+  assert(dx > 0 && dy < 0);
+  assert.deepEqual(moved, {
+    ...originalFlow,
+    nodes: originalFlow.nodes.map((n, i) => (i === 1 || i === 2 ? { ...n, x: n.x + dx, y: n.y + dy } : n))
+  });
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), originalFlow);
+  assert.deepEqual(await chosen(), ['n1', 'n2']);
+  await page.keyboard.press('Control+y');
+  assert.deepEqual(await file(), moved);
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Delete');
+  assert.deepEqual(
+    (await file()).nodes.map((n) => n.id),
+    ['n0', 'n3']
+  );
+  assert.deepEqual((await file()).edges, []);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), originalFlow);
+  await click(second);
+  assert.deepEqual(await chosen(), ['n2']);
+  await page.mouse.click(box.x + 8, box.y + 8);
+  assert.deepEqual(await chosen(), []);
+
+  // Reverse selection after panning and zooming. Fully enclose n1 and clip n2.
+  await click('#minus');
+  await page.mouse.move(box.x + 8, box.y + 8);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + 35, box.y + 16);
+  await page.mouse.up({ button: 'right' });
+  const a = await loc(first).boundingBox(),
+    b = await loc(second).boundingBox();
+  const view = await page.evaluate(() => ({ ...viewport }));
+  async function startRect(from, to) {
+    await page.keyboard.down('Control');
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 6 });
+  }
+  async function endRect() {
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    assert(await loc('#selectionRect').isHidden());
+  }
+  await startRect([b.x + b.width + 18, b.y + 6], [a.x - 18, a.y - 12]);
+  assert(await loc('#selectionRect').isVisible());
+  assert.equal(await loc('#selectionRect').evaluate((el) => getComputedStyle(el).borderStyle), 'dashed');
+  assert.deepEqual(await chosen(), ['n1', 'n2']);
+  await snap('marquee');
+  await endRect();
+  assert.deepEqual(await chosen(), ['n1', 'n2']);
+  assert.deepEqual(await page.evaluate(() => window.view.selected), ['n1', 'n2']);
+  assert.deepEqual(await page.evaluate(() => viewport), view);
+  const grabbed = await size(second);
+  await drag(second, [grabbed[0] - 22, grabbed[1] + 10]);
+  const shifted = await file();
+  assert(shifted.nodes[1].x < originalFlow.nodes[1].x);
+  assert.equal(shifted.nodes[1].x, shifted.nodes[2].x);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), originalFlow);
+  await startRect([a.x - 20, a.y - 12], [a.x + 2, a.y + 2]);
+  assert.deepEqual(await chosen(), ['n1']);
+  await page.keyboard.press('Escape');
+  await endRect();
+  assert.deepEqual(await chosen(), ['n1', 'n2']);
+  await startRect([a.x - 20, a.y - 12], [a.x + 2, a.y + 2]);
+  await endRect();
+  assert.deepEqual(await chosen(), ['n1']);
+  await startRect([a.x - 20, a.y - 12], [a.x - 8, a.y - 4]);
+  await endRect();
+  assert.deepEqual(await chosen(), []);
+  await startRect([a.x - 20, a.y - 12], [a.x + 4, a.y + 4]);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await endRect();
+  assert.deepEqual(await chosen(), []);
+
+  // Align with physical mouse coordinates to distinguish touching from a one-pixel gap.
+  await page.evaluate(() => {
+    const r = canvas.getBoundingClientRect();
+    viewport = { x: Math.round(r.left) - r.left, y: 270 + Math.round(r.top) - r.top, z: 1 };
+    transform();
+  });
+  const edge = await loc(first).boundingBox();
+  for (const gap of [1, 0]) {
+    await startRect([edge.x - 33, edge.y - 12], [edge.x - gap, edge.y + 24]);
+    await endRect();
+    assert.deepEqual(await chosen(), gap ? [] : ['n1']);
+  }
+
+  // Routing cards are view state. A mixed selection must not change the recipient.
+  await click('#fit');
+  const projectHeader = '#projectNode .routeHead b';
+  const projectStart = await size(projectHeader);
+  await click(projectHeader);
+  await selectMore('#sessionNode .routeHead b');
+  const beforeViewMove = await edits();
+  await drag(projectHeader, [projectStart[0] + 12, projectStart[1] + 23]);
+  assert((await size(projectHeader))[0] > projectStart[0]);
+  await page.keyboard.press('Control+z');
+  assert.equal(await edits(), beforeViewMove);
+  assert.deepEqual(await size(projectHeader), projectStart);
+  await selectMore(first);
+  assert.deepEqual(await chosen(), ['n1', 'projectNode', 'sessionNode']);
+  assert(await loc('#remove').isDisabled());
+  await drag(projectHeader, [projectStart[0] + 15, projectStart[1] + 20]);
+  assert((await file()).nodes[1].y > 0);
+  assert.equal(await loc('.sessionRow:first-child').getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), originalFlow);
+  assert.deepEqual(await size(projectHeader), projectStart);
+  await click(first);
+  assert.deepEqual(await chosen(), ['n1']);
+  assert.equal(await page.evaluate(() => window.sent.length), 0);
+  console.log('UI: Ctrl selection, marquee, group move, routing, cancellation and undo/redo OK');
+}
+
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -22,12 +176,17 @@ async function run() {
       const saved = new Map();
       window.sent = [];
       window.file = text;
+      window.changes = 0;
       window.orca = {
         document: {
+          setViewState(value) {
+            window.view = structuredClone(value);
+          },
           session: async () => ({
             value: text,
             readOnly: false,
             change(value) {
+              window.changes++;
               window.file = value;
             },
             onReplace(fn) {
@@ -169,6 +328,7 @@ async function run() {
     await snap('routing');
     const originalFlow = await file();
     const box = await loc('#canvas').boundingBox();
+    await testSelection(page, { loc, click, file, size, drag, snap });
     const emptyDrop = [box.x + box.width - 20, box.y + box.height * 0.67];
     const output = '[data-id="n3"] .out',
       input = '[data-id="n3"] .in';
@@ -213,6 +373,7 @@ async function run() {
     assert.deepEqual(await file(), originalFlow);
     await click('#fit');
     await click('#all');
+    assert.equal(await loc('.node.selected').getAttribute('data-id'), 'n0');
     assert.equal(await loc('#goal').inputValue(), '');
     await loc('#goal').fill('공통 Goal');
     await click('#deliver');

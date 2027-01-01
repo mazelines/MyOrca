@@ -18,13 +18,18 @@ const make = (tag, cls = '', text = '') => {
 const pad = (i) => String(i).padStart(2, '0');
 const uid = () =>
   Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, '0')).join('');
-const current = () => graph.nodes.find((n) => n.id === selected);
+// Graph IDs cannot contain '@'. The two routing cards only belong to the view.
+const routeKey = (id) => '@' + id;
+const single = (id) => new Set(id ? [id] : []);
+const current = () => (selected.size === 1 ? graph.nodes.find((n) => selected.has(n.id)) : null);
+const hasRoutes = () => Object.keys(routing.boxes).some((id) => selected.has(routeKey(id)));
+const canRemove = () => !locked && (!!link || (selected.size > 0 && !hasRoutes()));
 const number = (n) => F.plan(graph).order.findIndex((x) => x.id === n.id) + 1;
 const compact = () => matchMedia('(max-width:1030px)').matches;
 let graph,
   doc,
   locked = true,
-  selected = null,
+  selected = new Set(),
   link = null,
   pending = null,
   gesture = null,
@@ -83,7 +88,7 @@ function rememberView() {
   if (!graph) return;
   window.orca?.document?.setViewState?.({
     viewport,
-    selected,
+    selected: [...selected],
     automatic,
     assignmentKey,
     boxes: routing.boxes
@@ -156,7 +161,7 @@ function controls() {
   $('undo').disabled = locked || !undo.length;
   $('redo').disabled = locked || !redo.length;
   $('duplicate').disabled = locked || !current();
-  $('remove').disabled = locked || (!current() && !link);
+  $('remove').disabled = !canRemove();
   $('arrange').disabled = locked || !graph.nodes.length;
   $('ordered').setAttribute('aria-pressed', String(graph.mode === 'ordered'));
   $('adaptive').setAttribute('aria-pressed', String(graph.mode === 'adaptive'));
@@ -171,10 +176,17 @@ function controls() {
   );
   $('steps').textContent = graph.nodes.length + '단계';
 }
-function record(key = '') {
+function historyEntry(viewOnly) {
+  return {
+    graph: viewOnly ? null : F.clone(graph),
+    selected: new Set(selected),
+    boxes: F.clone(routing.boxes)
+  };
+}
+function record(key = '', before = null) {
   const now = Date.now();
   if (!key || key !== typing || now - lastEdit > 800) {
-    undo.push({ graph: F.clone(graph), selected });
+    undo.push(before || historyEntry());
     if (undo.length > 80) undo.shift();
   }
   typing = key;
@@ -187,16 +199,25 @@ function write() {
 }
 function restore(from, to) {
   if (!from.length || locked) return;
-  to.push({ graph, selected });
-  ({ graph, selected } = from.pop());
-  typing = '';
   clearGesture();
+  const entry = from.pop();
+  to.push(historyEntry(!entry.graph));
+  if (entry.graph) graph = entry.graph;
+  selected = entry.selected;
+  routing.resetPositions(entry.boxes);
+  typing = '';
   link = null;
-  write();
+  if (entry.graph) write();
   render();
   if (automatic) fit();
 }
 function clearGesture() {
+  if (gesture?.type === 'move' && gesture.moved) positionItems(gesture, 0, 0);
+  if (gesture?.type === 'marquee') {
+    $('selectionRect').hidden = true;
+    canvas.classList.remove('selecting');
+    paintSelection(selected);
+  }
   gesture = null;
   pending = null;
   $('nodeMenu').hidden = true;
@@ -233,7 +254,7 @@ function add(type, point = null, source = null, connection = null) {
   }
   record();
   graph = g;
-  selected = id;
+  selected = single(id);
   link = null;
   clearGesture();
   write();
@@ -254,15 +275,15 @@ function add(type, point = null, source = null, connection = null) {
   }
 }
 function removeSelection() {
-  if (locked || (!selected && !link)) return;
+  if (!canRemove()) return;
   record();
   if (link) graph.edges = graph.edges.filter((e) => e.join('>') !== link);
   else {
-    graph.edges = graph.edges.filter((e) => !e.includes(selected));
-    graph.nodes = graph.nodes.filter((n) => n.id !== selected);
+    graph.edges = graph.edges.filter(([a, b]) => !selected.has(a) && !selected.has(b));
+    graph.nodes = graph.nodes.filter((n) => !selected.has(n.id));
   }
   clearGesture();
-  selected = null;
+  selected = new Set();
   link = null;
   write();
   render();
@@ -273,7 +294,7 @@ function connect(a, b) {
     const g = F.connect(graph, a, b);
     record();
     graph = g;
-    selected = b;
+    selected = single(b);
     link = null;
     write();
   } catch (e) {
@@ -388,7 +409,7 @@ function drawWires() {
 function drawNodes() {
   const plan = F.plan(graph);
   const nodes = graph.nodes.map((n) => {
-    const el = make('article', 'node' + (selected === n.id ? ' selected' : ''));
+    const el = make('article', 'node');
     el.dataset.id = n.id;
     el.dataset.tone = F.catalog[n.type].tone;
     el.style.left = n.x + 'px';
@@ -435,6 +456,7 @@ function drawNodes() {
     return el;
   });
   $('nodes').replaceChildren(...nodes);
+  paintSelection(selected);
   $('empty').hidden = nodes.length > 0;
   drawWires();
 }
@@ -442,7 +464,7 @@ function outline() {
   const p = F.plan(graph);
   $('sequence').replaceChildren(
     ...p.order.map((n, i) => {
-      const b = make('button', 'step' + (selected === n.id ? ' active' : ''));
+      const b = make('button', 'step' + (selected.has(n.id) ? ' active' : ''));
       b.dataset.tone = F.catalog[n.type].tone;
       const prev = p.prev.get(n.id).map((id) => pad(p.order.findIndex((x) => x.id === id) + 1));
       b.append(
@@ -468,6 +490,17 @@ function properties() {
     for (const key of ['label', 'prompt', 'done']) $(key).value = n[key];
     $('vcsGroup').hidden = n.type !== 'Push';
     if (n.vcs) $('vcs').value = n.vcs;
+  } else if (selected.size) {
+    const title =
+      selected.size > 1
+        ? '노드 ' + selected.size + '개 선택'
+        : selected.has(routeKey('projectNode'))
+          ? '프로젝트'
+          : '열린 세션';
+    const hint = hasRoutes()
+      ? '프로젝트와 열린 세션은 제목을 끌어 이동하세요.'
+      : '선택한 노드를 함께 이동하거나 삭제할 수 있습니다.';
+    $('summary').replaceChildren(textPair(title, locked ? '읽기 전용' : hint));
   } else {
     $('summary').replaceChildren(
       make(
@@ -481,11 +514,15 @@ function properties() {
   }
   outline();
 }
+function paintSelection(ids) {
+  for (const el of $('nodes').children) el.classList.toggle('selected', ids.has(el.dataset.id));
+  for (const id of Object.keys(routing.boxes)) $(id).classList.toggle('selected', ids.has(routeKey(id)));
+}
 function select(id, edge = null) {
-  selected = id;
+  selected = id instanceof Set ? id : single(id);
   link = edge;
   typing = '';
-  for (const el of $('nodes').children) el.classList.toggle('selected', el.dataset.id === id);
+  paintSelection(selected);
   controls();
   properties();
   drawWires();
@@ -608,10 +645,7 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   canvas.classList.remove('cutting');
   dismissNodeMenu();
-  if (gesture?.type === 'rewire') {
-    clearGesture();
-    drawNodes();
-  }
+  cancelPointer();
 });
 window.addEventListener('resize', dismissNodeMenu);
 function rewireTarget(e) {
@@ -649,7 +683,7 @@ function finishInputs(e, g) {
       const next = F.moveInputs(graph, g.from, to);
       record();
       graph = next;
-      selected = to;
+      selected = single(to);
       link = null;
       write();
     } catch (err) {
@@ -657,6 +691,94 @@ function finishInputs(e, g) {
     }
   }
   render();
+}
+function canvasItems() {
+  const cards = $('nodes').children;
+  return [
+    ...graph.nodes.map((n, i) => ({ key: n.id, box: n, el: cards[i], w: W, h: H, limit: 50000 })),
+    ...Object.entries(routing.boxes).map(([id, box]) => ({
+      key: routeKey(id),
+      box,
+      el: $(id),
+      w: box.w,
+      h: box.h,
+      route: true,
+      limit: 59999
+    }))
+  ];
+}
+function previewMarquee(g, pos) {
+  const rect = $('selectionRect');
+  // Draw in canvas pixels so the dashed line stays crisp at every zoom level.
+  Object.assign(rect.style, {
+    left: Math.min(g.pos.x, pos.x) + 'px',
+    top: Math.min(g.pos.y, pos.y) + 'px',
+    width: Math.abs(pos.x - g.pos.x) + 'px',
+    height: Math.abs(pos.y - g.pos.y) + 'px'
+  });
+  rect.hidden = false;
+  const a = at(g.pos),
+    b = at(pos);
+  const left = Math.min(a.x, b.x),
+    right = Math.max(a.x, b.x);
+  const top = Math.min(a.y, b.y),
+    bottom = Math.max(a.y, b.y);
+  const ids = new Set();
+  for (const { key, box, w, h } of g.items) {
+    if (box.x <= right && box.x + w >= left && box.y <= bottom && box.y + h >= top) ids.add(key);
+  }
+  paintSelection(ids);
+  $('tip').textContent = '노드 ' + ids.size + '개 선택 · Esc 취소';
+  $('tip').hidden = false;
+  return ids;
+}
+function beginMove(key, pos, toggle) {
+  const already = selected.has(key);
+  if (!already) select(toggle ? new Set([...selected, key]) : key);
+  // Delay toggling or collapsing the selection until a click is distinguishable from a drag.
+  const items = canvasItems().filter((item) => selected.has(item.key));
+  for (const item of items) {
+    item.x = item.box.x;
+    item.y = item.box.y;
+  }
+  gesture = { type: 'move', key, pos, toggle, already, items, viewOnly: items.every((item) => item.route) };
+}
+function moveSelection(g, dx, dy) {
+  if (locked && !g.viewOnly) return;
+  if (!g.moved && !locked) g.before = historyEntry(g.viewOnly);
+  // Clamp one shared delta, never individual nodes, so the group stays rigid.
+  function delta(axis, pixels) {
+    const min = Math.max(...g.items.map((item) => -item.limit - item[axis]));
+    const max = Math.min(...g.items.map((item) => item.limit - item[axis]));
+    return Math.max(min, Math.min(max, Math.round(pixels / viewport.z)));
+  }
+  positionItems(g, delta('x', dx), delta('y', dy));
+  drawWires();
+}
+function positionItems(g, x, y) {
+  for (const item of g.items) {
+    item.box.x = item.x + x;
+    item.box.y = item.y + y;
+    item.el.style.left = item.box.x + 'px';
+    item.el.style.top = item.box.y + 'px';
+  }
+}
+function finishMove(g) {
+  if (g.moved) {
+    if (!g.items.some(({ box, x, y }) => box.x !== x || box.y !== y)) return;
+    automatic = false;
+    if (!g.before) return;
+    record('', g.before);
+    if (g.viewOnly) controls();
+    else write();
+  } else if (g.toggle && g.already) {
+    const next = new Set(selected);
+    next.delete(g.key);
+    select(next);
+  } else if (!g.toggle) {
+    if (selected.size > 1) select(g.key);
+    if (compact() && current()) drawer('props');
+  }
 }
 canvas.oncontextmenu = (e) => {
   if (!e.target.closest('input,textarea,[contenteditable]')) e.preventDefault();
@@ -674,20 +796,13 @@ canvas.onpointerdown = (e) => {
     return;
   }
   if (e.target.closest('#empty')) return;
-  const route = e.target.closest('.routeNode');
-  if (route) {
-    if (!e.target.closest('.routeHead') || e.target.closest('button')) return;
-    clearGesture();
-    drawNodes();
-    e.preventDefault();
-    canvas.setPointerCapture(e.pointerId);
-    gesture = { type: 'route', id: route.id, pos: local(e), ...routing.boxes[route.id] };
-    return;
-  }
-  const pos = local(e),
+  const route = e.target.closest('.routeNode'),
+    toggle = e.ctrlKey || e.metaKey,
+    pos = local(e),
     card = e.target.closest('.node'),
     port = e.target.closest('.port'),
     hit = e.target.closest('.hit');
+  if (route && (e.target.closest('button,input,textarea,select') || !e.target.closest('.routeHead'))) return;
   mouse = at(pos);
   canvas.focus({ preventScroll: true });
   e.preventDefault();
@@ -714,7 +829,7 @@ canvas.onpointerdown = (e) => {
       clearGesture();
       drawNodes();
     }
-    if (hit && !e.button) {
+    if (hit && !e.button && (!toggle || e.altKey)) {
       if (e.altKey && !locked) {
         link = hit.dataset.key;
         removeSelection();
@@ -723,10 +838,11 @@ canvas.onpointerdown = (e) => {
       select(null, hit.dataset.key);
       return;
     }
-    if (card && !e.button) {
-      select(card.dataset.id);
-      const { x, y } = current();
-      gesture = { type: 'move', x, y, pos, moved: false, card };
+    if ((card || route) && !e.button) {
+      beginMove(route ? routeKey(route.id) : card.dataset.id, pos, toggle);
+    } else if (toggle && !e.button) {
+      gesture = { type: 'marquee', pos, items: canvasItems() };
+      canvas.classList.add('selecting');
     } else {
       if (link) select(null);
       gesture = { type: 'pan', pos, x: viewport.x, y: viewport.y };
@@ -749,38 +865,33 @@ canvas.onpointermove = (e) => {
     dx = pos.x - g.pos.x,
     dy = pos.y - g.pos.y;
   if (!g.moved && Math.hypot(dx, dy) < 3) return;
-  if (g.type === 'route') {
-    const box = routing.boxes[g.id];
-    box.x = Math.round(g.x + dx / viewport.z);
-    box.y = Math.round(g.y + dy / viewport.z);
-    routing.place(g.id);
-    drawWires();
-  } else if (g.type === 'move' && !locked) {
-    if (!g.moved) record();
-    const n = current();
-    if (!n) return;
-    const clamp = (v) => Math.max(-50000, Math.min(50000, Math.round(v)));
-    n.x = clamp(g.x + dx / viewport.z);
-    n.y = clamp(g.y + dy / viewport.z);
-    g.card.style.left = n.x + 'px';
-    g.card.style.top = n.y + 'px';
-    drawWires();
-    write();
+  if (g.type === 'marquee') {
+    previewMarquee(g, pos);
+  } else if (g.type === 'move') {
+    moveSelection(g, dx, dy);
   } else if (g.type === 'pan') {
     viewport.x = g.x + dx;
     viewport.y = g.y + dy;
+    automatic = false;
     transform();
   }
   g.moved = true;
-  automatic = false;
 };
 canvas.onpointerup = (e) => {
   const g = gesture;
+  if (g?.type === 'marquee') {
+    const pos = local(e);
+    const ids = g.moved || Math.hypot(pos.x - g.pos.x, pos.y - g.pos.y) >= 3 ? previewMarquee(g, pos) : null;
+    clearGesture();
+    if (ids) select(ids);
+    return;
+  }
   gesture = null;
   canvas.classList.remove('panning');
   if (!g) return;
   if (g.type === 'rewire') return finishInputs(e, g);
-  if (g.type === 'move' && !g.moved && compact()) drawer('props');
+  if (g.type === 'move') finishMove(g);
+  if (g.type === 'pan' && !g.moved && e.button === 0) select(null);
   if (g.type === 'wire' && pending) {
     const target = document.elementFromPoint(e.clientX, e.clientY);
     const port = target?.closest('.port');
@@ -797,16 +908,12 @@ canvas.onpointerup = (e) => {
   }
   rememberView();
 };
-canvas.onpointercancel = () => {
+function cancelPointer() {
+  if (!gesture) return;
   clearGesture();
   drawNodes();
-};
-canvas.onlostpointercapture = () => {
-  if (gesture?.type === 'rewire') {
-    clearGesture();
-    drawNodes();
-  }
-};
+}
+canvas.onpointercancel = canvas.onlostpointercapture = cancelPointer;
 canvas.addEventListener(
   'wheel',
   (e) => {
@@ -814,6 +921,7 @@ canvas.addEventListener(
     dismissNodeMenu();
     if (e.target.closest('.roster') && !e.ctrlKey) return;
     e.preventDefault();
+    if (gesture) return;
     zoom(viewport.z * Math.exp(-Math.sign(e.deltaY) * 0.12), local(e));
   },
   { passive: false }
@@ -835,7 +943,7 @@ for (const key of ['goal', 'label', 'prompt', 'done', 'vcs']) {
     if (locked) return;
     const n = key === 'goal' ? graph : current();
     if (!n) return;
-    record(key + ':' + selected);
+    record(key + ':' + (n.id || ''));
     n[key] = $(key).value;
     write();
     if (key !== 'goal') drawNodes();
@@ -901,7 +1009,7 @@ document.addEventListener('keydown', (e) => {
     drawNodes();
     return;
   }
-  if (e.target.closest('input,textarea,select,[contenteditable],.routeNode')) return;
+  if (gesture || e.target.closest('input,textarea,select,[contenteditable],.routeNode')) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
     if (k === 'z' || k === 'y') {

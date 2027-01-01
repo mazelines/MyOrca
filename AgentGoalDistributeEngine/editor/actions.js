@@ -33,7 +33,7 @@ function switchTree(key) {
   graph = F.clone(stored?.flow || (key && trees.size ? F.preset(0) : base));
   clearGesture();
   link = null;
-  selected = graph.nodes[0]?.id || null;
+  selected = single(graph.nodes[0]?.id);
   typing = '';
   undo = [];
   redo = [];
@@ -59,7 +59,7 @@ function treeMenu() {
       graph = F.clone(row.flow);
       clearGesture();
       link = null;
-      selected = graph.nodes[0]?.id || null;
+      selected = single(graph.nodes[0]?.id);
       write();
       render();
       fit();
@@ -82,7 +82,7 @@ function applyTemplate(input) {
   record();
   graph = next;
   link = null;
-  selected = graph.nodes[0]?.id || null;
+  selected = single(graph.nodes[0]?.id);
   write();
   render();
   fit();
@@ -490,7 +490,10 @@ function replace(text, first = false) {
   const view = first ? window.orca.document.getViewState?.() : null;
   assignmentKey = view?.assignmentKey || null;
   routing.resetPositions(view?.boxes);
-  selected = graph.nodes.find((n) => n.id === view?.selected)?.id || graph.nodes[0]?.id || null;
+  const valid = new Set([...graph.nodes.map((n) => n.id), ...Object.keys(routing.boxes).map(routeKey)]);
+  selected = Array.isArray(view?.selected)
+    ? new Set(view.selected.filter((id) => valid.has(id)))
+    : single(valid.has(view?.selected) ? view.selected : graph.nodes[0]?.id);
   if (
     view?.automatic === false &&
     [view.viewport?.x, view.viewport?.y, view.viewport?.z].every(Number.isFinite) &&
