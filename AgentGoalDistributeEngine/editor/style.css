@@ -427,10 +427,83 @@ footer button {
   display: flex;
   color: var(--main);
 }
+#objective .tools {
+  margin-left: 0;
+  white-space: nowrap;
+}
 #goal {
   margin-top: 9px;
   font-size: 13px;
   max-height: 22vh;
+}
+#attachImage {
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+}
+#attachImage:hover:enabled, #imageProgress {
+  color: var(--main);
+}
+#objective.dragImage #goal {
+  border-color: var(--main);
+  outline: 2px dashed var(--main);
+}
+.images {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 5px 3px;
+  margin-top: 5px;
+}
+.imageChip {
+  display: flex;
+  align-items: center;
+  background: var(--base);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+}
+.imageChip:focus-within, .imageChip:hover {
+  border-color: var(--main);
+}
+.imageChip button {
+  padding: 4px 7px 4px 4px;
+  font-size: 12px;
+  gap: 8px;
+}
+.imageChip img {
+  width: 46px;
+  height: 35px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+@media (max-width: 440px) {
+  #objective > .line {
+    flex-wrap: wrap;
+  }
+  .imageChip img {
+    width: 36px;
+  }
+}
+.imageChip .square {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-right: 4px;
+  color: var(--muted);
+}
+.imageChip .square:hover {
+  color: var(--danger);
+}
+#imageViewer {
+  width: fit-content;
+  max-width: 94vw;
+}
+#fullImage {
+  display: block;
+  object-fit: contain;
+  max-width: 92vw;
+  max-height: 78vh;
+  min-width: 210px;
 }
 .segment {
   display: flex;

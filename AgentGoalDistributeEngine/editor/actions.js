@@ -9,13 +9,15 @@ let base,
   documentVersion = 1,
   activeTree = '',
   trees = new Map();
-function saveDocument() {
-  if (locked) return;
+function currentDocument() {
   const projects = routing.registration();
   // Once upgraded, keep explicit empty pins so a removed registration stays removed.
   if (trees.size || projects.pins.length) documentVersion = 2;
-  const data = documentVersion === 2 ? { version: 2, base, trees: [...trees.values()], ...projects } : base;
-  doc.change(JSON.stringify(data) + '\n');
+  return documentVersion === 2 ? { version: 2, base, trees: [...trees.values()], ...projects } : base;
+}
+function saveDocument() {
+  if (locked) return;
+  doc.change(JSON.stringify(attachments.documentWithImages(currentDocument())) + '\n');
 }
 function saveTree() {
   if (!activeTree) base = F.clone(graph);
@@ -84,6 +86,8 @@ function applyTemplate(input) {
   if (locked) return;
   const next = F.parse(input);
   next.goal = graph.goal;
+  delete next.images;
+  if (graph.images) next.images = F.clone(graph.images);
   clearGesture();
   record();
   graph = next;
@@ -170,6 +174,7 @@ $('saveTemplate').onclick = async () => {
   try {
     const flow = F.parse(graph);
     flow.goal = '';
+    delete flow.images;
     $('saveTemplate').disabled = true;
     await window.orca.storage.set(templatePrefix + uid(), { name, flow });
     $('templateName').value = '';
@@ -257,6 +262,7 @@ async function prepareSave() {
   }
 }
 $('export').onclick = () => {
+  if (attachments.loading) return message('이미지 처리가 끝난 뒤 저장하세요.');
   const p = routing.project();
   if (!p) {
     routing.focus();
@@ -297,9 +303,11 @@ $('saveConfirm').onclick = async () => {
   for (const b of $('saveDialog').querySelectorAll('.close')) b.disabled = true;
   $('saveResult').textContent = '파일 저장 및 스테이징 중…';
   try {
+    const data = forProject(request.workspace);
+    const transfer = await attachments.upload(data);
     const r = await window.orca.plugin.request(
       'project.save',
-      { ...request, confirmed: true, data: forProject(request.workspace) },
+      { ...request, confirmed: true, data, ...transfer },
       { timeoutMs: 60000 }
     );
     if (r.error) return saveError(r.error);
@@ -342,16 +350,39 @@ function chooseTarget() {
   routing.focus();
   message('프로젝트와 수신 세션을 캔버스에서 선택하세요.');
 }
-function preview(copyOnly) {
+let reviewing = false;
+async function preview(copyOnly) {
+  if (reviewing) return;
+  if (attachments.loading) return message('이미지 처리가 끝난 뒤 지시문을 확인하세요.');
   destination = routing.snapshot();
   if (!copyOnly && !destination) return chooseTarget();
+  const owner = graph;
+  reviewing = true;
   try {
     staged = F.parse(graph);
-    $('output').value = F.compile(staged);
+    let paths = [];
+    if (staged.images) {
+      const transfer = await attachments.upload(staged);
+      const result = await rpc('images.prepare', { flow: staged, ...transfer });
+      if (!result?.paths)
+        throw Error('이미지를 준비하지 못했습니다. 첨부 파일과 플러그인 버전을 확인하세요.');
+      if (
+        graph !== owner ||
+        JSON.stringify(staged) !== JSON.stringify(F.parse(graph)) ||
+        JSON.stringify(destination) !== JSON.stringify(routing.snapshot())
+      )
+        throw Error('작업 목표 또는 수신자가 바뀌었습니다. 지시문을 다시 열어 주세요.');
+      paths = result.paths;
+    }
+    $('output').value = F.compile(staged, paths);
+    attachments.renderImages(staged, true);
+    $('imageNotice').hidden = !paths.length;
   } catch (e) {
     message(e.message);
     if (!graph.goal.trim()) $('goal').focus();
     return;
+  } finally {
+    reviewing = false;
   }
   busy = sent = false;
   tickets = [];
@@ -508,10 +539,12 @@ function replace(text, first = false) {
       }
       graph = F.parse(raw.base);
     } else graph = F.parse(raw);
+    attachments.reset({ version: 2, base: graph, trees: [...trees.values()] }, raw.imageData);
     documentVersion = raw.version;
     assignmentKey = F.registration(raw, view?.assignmentKey);
   } catch {
     invalid = true;
+    attachments.reset(F.preset(4));
     trees.clear();
     graph = F.preset(4);
   }

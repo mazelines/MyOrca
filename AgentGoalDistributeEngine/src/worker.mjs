@@ -6,6 +6,7 @@ import Flow from '../editor/flow.js';
 import { projectSaver } from './project.mjs';
 import { editorSaveStager } from './editor-save.mjs';
 import { projectHandles } from './handles.mjs';
+import { imageBridge } from './images.mjs';
 
 const execute = promisify(execFile);
 function executable(env) {
@@ -54,7 +55,7 @@ const unknown = {
   uncertain: true
 };
 
-export function dispatcher(run = cli) {
+export function dispatcher(run = cli, images = imageBridge()) {
   const recent = new Map(),
     active = new Set(),
     receipts = new Set();
@@ -185,13 +186,17 @@ export function dispatcher(run = cli) {
       return e.unsent ? { error: 'Orca가 요청을 거절했습니다.' } : unknown;
     }
   }
-  async function dispatch(input, signal) {
+  async function dispatch(input, signal, panel) {
     let d, text;
     try {
       d = Flow.parse(input.flow);
-      text = Flow.compile(d);
+      text = Flow.compile(d, await images.paths(d, panel));
     } catch {
-      return { error: '목표, 연결 상태와 노드 내용을 확인하세요.' };
+      return {
+        error: d?.images
+          ? '첨부 파일과 목표를 확인하고 지시문을 다시 열어 주세요.'
+          : '목표, 연결 상태와 노드 내용을 확인하세요.'
+      };
     }
     if (input.approved !== true || input.preview !== text)
       return { error: '대상 채팅과 최종 지시문을 다시 확인하세요.' };
@@ -247,11 +252,11 @@ export function dispatcher(run = cli) {
       recipients.forEach((a) => active.delete(a.id));
     }
   }
-  function send(input, signal) {
+  function send(input, signal, panel = undefined) {
     if (!idOK(input?.operation)) return { error: '요청 ID가 올바르지 않습니다.' };
     if (!recent.has(input.operation)) {
       if (recent.size >= 200) recent.delete(recent.keys().next().value);
-      recent.set(input.operation, dispatch(input, signal));
+      recent.set(input.operation, dispatch(input, signal, panel));
     }
     return recent.get(input.operation);
   }
@@ -267,16 +272,19 @@ export function dispatcher(run = cli) {
   return { targets, directory, search, registry, send, check };
 }
 export default function activate(orca) {
-  const service = dispatcher();
+  return registerWorker(orca, cli);
+}
+export function registerWorker(orca, run, images = imageBridge()) {
+  const service = dispatcher(run, images);
   const handles = projectHandles(service.registry);
   const saver = projectSaver(service.registry);
   const stager = editorSaveStager(
-    async () => (await cli('worktree', 'ps', '--limit', '1000')).worktrees,
+    async () => (await run('worktree', 'ps', '--limit', '1000')).worktrees,
     (message) => orca.log(message)
   );
-  const saving = (fn) => async (input) => {
+  const saving = (fn) => async (input, context) => {
     try {
-      return await fn(input);
+      return await fn(input, context.panel.id);
     } catch (error) {
       return { error: error.message };
     }
@@ -286,7 +294,16 @@ export default function activate(orca) {
     orca.panels.handle('projects.pick', (input) => handles.start(input)),
     orca.panels.handle('projects.pickStatus', (input) => handles.status(input)),
     orca.panels.handle('project.prepare', saving(saver.prepare)),
-    orca.panels.handle('project.save', saving(saver.save)),
+    orca.panels.handle('images.chunk', saving(images.chunk)),
+    orca.panels.handle('images.prepare', saving(images.prepare)),
+    orca.panels.handle(
+      'project.save',
+      saving((input, panel) => {
+        if (!input.upload) return saver.save(input);
+        const data = { ...input.data, imageData: images.take(input.upload, panel) };
+        return saver.save({ ...input, data });
+      })
+    ),
     orca.panels.handle('projects.search', async (input) => ({ projects: await service.search(input) })),
     orca.panels.handle('sessions', async (input) => {
       try {
@@ -295,11 +312,12 @@ export default function activate(orca) {
         return { error: '로컬 Orca CLI에 연결하지 못했습니다. 지시문을 복사해 사용할 수 있습니다.' };
       }
     }),
-    orca.panels.handle('deliver', (input, context) => service.send(input, context.signal)),
+    orca.panels.handle('deliver', (input, context) => service.send(input, context.signal, context.panel.id)),
     orca.panels.handle('receipt', (input) => service.check(input?.id))
   ];
   return () => {
     stager.dispose();
+    images.dispose();
     handles.close();
     handlers.forEach((h) => h.dispose());
   };

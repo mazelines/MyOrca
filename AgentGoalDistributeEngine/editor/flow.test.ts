@@ -166,6 +166,30 @@ test('node clipboard projects only the selection and preserves the destination',
   };
   assert.throws(() => Flow.pasteNodes(full, part, { x: 0, y: 0 }, () => 'new'), /40/);
 });
+test('image markers bind to this goal only, and the compiler needs a prepared path for each one', () => {
+  const id = '1'.repeat(32);
+  const ref = { id, number: 1 };
+  const flow = { ...example(), goal: 'Inspect [Image #1]', images: [ref] };
+  assert.throws(() => Flow.compile(flow), /이미지/);
+  assert.throws(() => Flow.parse({ ...flow, images: [ref, ref] }), /이미지/);
+  assert.throws(() => Flow.parse({ ...flow, images: [{ ...ref, id: '../secret' }] }), /이미지/);
+  assert.throws(() => Flow.parse({ ...flow, goal: 'no marker' }), /이미지/);
+  assert.throws(() => Flow.parse({ ...flow, images: Array(9).fill(ref) }), /이미지/);
+  assert.throws(() => Flow.collectImages(flow, {}), /이미지/);
+  for (const url of [
+    'file:///secret.png',
+    'https://example.invalid/x.png',
+    'data:image/svg+xml;base64,AAAA',
+    'data:image/png;base64,AAAA'
+  ])
+    assert.throws(() => Flow.collectImages(flow, { [id]: url }), /이미지/);
+  const data =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPxkAAAAASUVORK5CYII=';
+  const saved = Flow.collectImages(flow, { [id]: data, unused: 'private' });
+  assert.deepEqual(saved.imageData, { [id]: data });
+  assert.throws(() => Flow.collectImages(flow, { [id]: 'x'.repeat(Flow.IMAGE_BUDGET + 1) }), /용량/);
+  assert(!('images' in Flow.copyNodes(flow, new Set(['n0']))));
+});
 test('editor hook passes other text saves through without interception', async () => {
   const instance = await mountWorker(worker, { host: mockHost() });
   const event = { workspaceId: null, path: 'notes.md', text: 'example' };

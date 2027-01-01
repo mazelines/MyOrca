@@ -69,6 +69,59 @@ const GoalFlow = (() => {
   };
   const MAX = 40,
     LIMIT = 12000;
+  // Leave room for the workflow in the 4 MiB project file. History and session
+  // trees only carry references to the document's shared image table.
+  const MAX_IMAGES = 8,
+    IMAGE_BUDGET = 3584 * 1024;
+  const imageTag = (number) => '[Image #' + number + ']';
+  function imageRefs(goal, images) {
+    requireThat(Array.isArray(images) && images.length <= MAX_IMAGES, '목표별 이미지 수를 확인하세요.');
+    const seen = new Set();
+    return images.map((item) => {
+      const { id, number } = item || {};
+      requireThat(
+        typeof id === 'string' &&
+          /^[a-f0-9]{32}$/.test(id) &&
+          Number.isInteger(number) &&
+          number > 0 &&
+          number <= 9999 &&
+          !seen.has(number) &&
+          goal.includes(imageTag(number)),
+        '목표의 이미지 번호와 첨부 내용을 확인하세요.'
+      );
+      seen.add(number);
+      return { id, number };
+    });
+  }
+  function imageType(url) {
+    const match = typeof url === 'string' && /^data:image\/(png|jpeg|webp);base64,/.exec(url);
+    requireThat(match && url.length <= IMAGE_BUDGET, '이미지 형식과 크기를 확인하세요.');
+    const encoded = url.slice(match[0].length);
+    requireThat(
+      encoded.length % 4 === 0 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) &&
+        encoded.startsWith({ png: 'iVBORw0KGgo', jpeg: '/9j/', webp: 'UklGR' }[match[1]]),
+      '이미지 데이터를 확인하세요.'
+    );
+    return match[1];
+  }
+  function collectImages(data, assets, validate = true) {
+    const flows = data.version === 2 ? [data.base, ...data.trees.map((t) => t.flow)] : [data];
+    const result = {};
+    let size = 0;
+    for (const flow of flows) {
+      for (const { id } of flow.images || []) {
+        if (Object.hasOwn(result, id)) continue;
+        const url = assets?.[id];
+        requireThat(typeof url === 'string', '목표에 첨부한 이미지를 찾을 수 없습니다.');
+        size += url.length;
+        requireThat(size <= IMAGE_BUDGET, '문서의 이미지 용량을 초과했습니다. 이미지를 줄여 주세요.');
+        if (validate) imageType(url);
+        result[id] = url;
+      }
+    }
+    return size ? { ...data, imageData: result } : data;
+  }
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,60}$/.test(id);
   const validWorkspace = (key) => typeof key === 'string' && /^[a-f0-9]{24}$/.test(key);
@@ -173,7 +226,9 @@ const GoalFlow = (() => {
       links.add(e.join('>'));
       return [...e];
     });
-    return { version: 1, goal: field(d.goal, 2000), mode: d.mode, nodes, edges };
+    const goal = field(d.goal, 2000);
+    const images = d.images === undefined ? [] : imageRefs(goal, d.images);
+    return { version: 1, goal, mode: d.mode, nodes, edges, ...(images.length ? { images } : {}) };
   }
   function copyNodes(graph, selected) {
     const nodes = graph.nodes.filter((n) => selected.has(n.id));
@@ -318,11 +373,16 @@ const GoalFlow = (() => {
     );
     return arrange({ version: 1, goal: '', mode: 'ordered', nodes, edges });
   }
-  function compile(input) {
+  function compile(input, paths = []) {
     const d = parse(input),
       p = plan(d);
     requireThat(!p.error, p.error);
     requireThat(d.goal.trim(), '이번 작업의 목표를 입력하세요.');
+    requireThat(
+      paths.length === (d.images?.length || 0) &&
+        paths.every((path) => typeof path === 'string' && path.length),
+      '첨부 이미지를 준비하지 못했습니다. 지시문을 다시 확인하세요.'
+    );
     const numbers = new Map(p.order.map((n, i) => [n.id, i + 1]));
     const lines = [
       '[Agent Goal Designer] 다음 내용을 이 세션의 목표(Goal)로 설정하고 수행해 주세요.',
@@ -331,6 +391,13 @@ const GoalFlow = (() => {
       '',
       '## 목표',
       d.goal.trim(),
+      ...(d.images
+        ? [
+            '',
+            '다음 로컬 이미지 파일을 열어 작업 목표와 함께 확인하세요.',
+            ...d.images.map(({ number }, i) => imageTag(number) + ' ' + paths[i])
+          ]
+        : []),
       '',
       '## 진행 방식',
       d.mode === 'ordered'
@@ -373,6 +440,11 @@ const GoalFlow = (() => {
     catalog,
     MAX,
     MAX_PROJECTS,
+    MAX_IMAGES,
+    IMAGE_BUDGET,
+    imageTag,
+    imageType,
+    collectImages,
     validWorkspace,
     validTreeKey,
     registration,

@@ -1,5 +1,6 @@
 const GoalIcons = (() => {
   const icons = {
+    image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M3 17l5-5 4 4 4-6 5 6 M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z',
     folder: 'M3 5h7l2 3h9v12H3z M3 10h18',
     bot: 'M12 3v3 M10 3h4 M6 6h12q3 0 3 3v8q0 3-3 3H6q-3 0-3-3V9q0-3 3-3z M1 12v3 M23 12v3 M8 11v2 M16 11v2 M10 16h4',
     search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0z M15 15l6 6',

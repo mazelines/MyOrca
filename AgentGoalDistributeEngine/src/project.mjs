@@ -47,7 +47,7 @@ function serialize(data, workspace) {
   });
   // The confirmed destination is authoritative, even for a draft with no session tree.
   const base = Flow.parse(data?.version === 2 ? data.base : data);
-  return Flow.projectDocument(base, trees, workspace);
+  return Flow.collectImages(Flow.projectDocument(base, trees, workspace), data.imageData);
 }
 
 async function git(root, ...args) {

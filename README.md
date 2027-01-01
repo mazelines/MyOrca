@@ -4,7 +4,7 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 
 | 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
 | --- | --- | --- | --- |
-| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.2.1` | `1.4.328` |
+| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.3.0` | `1.4.328` |
 | 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
 | 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
@@ -105,6 +105,8 @@ orca plugin install .\UnrealCodeGraph --json
 **여러 노드를 함께 옮기려면** Ctrl을 누르고 노드를 하나씩 클릭하거나 빈 곳에서 드래그하세요. 점선 사각형 안에 있거나 테두리에 닿은 노드가 선택됩니다. 선택한 노드 하나를 끌면 모두 함께 이동하고, **Ctrl+Z** 한 번으로 이동을 되돌릴 수 있습니다.
 
 **Ctrl+C**로 목표 노드를 복사한 뒤 다른 세션이나 탭의 캔버스에서 **Ctrl+V**로 붙여넣으세요. 선택한 노드끼리의 연결과 상대 위치는 유지되고, 대상 세션의 작업 목표와 수신자는 그대로입니다.
+
+**작업 목표** 입력란에 **Ctrl+V**로 스크린샷을 붙여넣으세요. 썸네일을 눌러 확대하거나 ×로 삭제할 수 있습니다. 이미지는 `.agoal` 안에 저장되며, Goal을 전달할 때는 에이전트가 열 수 있도록 이 PC의 임시 이미지 경로가 지시문에 포함됩니다.
 
 ![Agent Goal Designer에서 예제 프로젝트의 개발 세션을 선택하고 테스트와 코드 리뷰를 연결한 화면](./AgentGoalDistributeEngine/assets/routing.png)
 

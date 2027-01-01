@@ -532,6 +532,7 @@ function select(id, edge = null) {
 }
 function render() {
   $('goal').value = graph.goal;
+  attachments.renderImages();
   controls();
   drawNodes();
   properties();
@@ -947,6 +948,7 @@ for (const key of ['goal', 'label', 'prompt', 'done', 'vcs']) {
     if (!n) return;
     record(key + ':' + (n.id || ''));
     n[key] = $(key).value;
+    if (key === 'goal') attachments.sync();
     write();
     if (key !== 'goal') drawNodes();
   };
