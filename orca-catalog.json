@@ -1269,6 +1269,44 @@
       },
       "releases": [
         {
+          "version": "0.1.5",
+          "commit": "06f53a6632da1c03d5b4fcb2115c192603a15ce3",
+          "contentHash": "a742aecb8aec504016e665d8da3808577e437815cc5511ed0d9d5a2b8e139997",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.328",
+          "name": "AgentGoalDistributeEngine",
+          "contributes": [
+            {
+              "kind": "customEditors",
+              "name": "Agent Goal Designer",
+              "detail": ".agoal"
+            },
+            {
+              "kind": "newFiles",
+              "name": "Agent Goal Designer",
+              "detail": ".agoal"
+            }
+          ],
+          "capabilities": [
+            "storage:own"
+          ],
+          "fileTypes": [
+            "agoal"
+          ],
+          "editorFileTypes": [
+            "agoal"
+          ],
+          "images": {
+            "icon": {
+              "path": "AgentGoalDistributeEngine/assets/icon.png",
+              "alt": "AgentGoalDistributeEngine",
+              "sha256": "85734c3d21ba4c28543c27bde6f043c3a11dbdb436a51eafdf09931107a3cb6d",
+              "width": 256,
+              "height": 256
+            }
+          }
+        },
+        {
           "version": "0.1.4",
           "commit": "28e2bc98d98d0122cb6ab6538856cfed47f1413b",
           "contentHash": "48e44362d377b8e19cade2feddcfc64604605384f653842ff4e84dc288474f4c",
