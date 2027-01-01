@@ -4,7 +4,7 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 
 | 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
 | --- | --- | --- | --- |
-| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.1.2` | `1.4.328` |
+| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.1.3` | `1.4.328` |
 | 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
 | 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
@@ -101,6 +101,8 @@ orca plugin install .\UnrealCodeGraph --json
 2. **열린 세션 → 특정 세션 1개**에서 담당 채팅을 고릅니다. 세션마다 다른 트리를 만들 수 있습니다. **프로젝트 전체**는 해당 프로젝트의 여러 워크트리에 열린 대상 채팅에 같은 지시문을 보냅니다.
 3. **작업 목표**를 쓰고 노드를 연결합니다. 출력 포트에서 빈 곳으로 선을 끌어 놓으면 [노드 목록](./AgentGoalDistributeEngine/assets/connect.png)이 열립니다. **Alt + 연결선 클릭**으로 선을 끊고, **Shift + 입력 포트 드래그**로 들어오는 선을 한꺼번에 옮깁니다.
 4. **지시문 보기**에서 내용을 미리 읽습니다. 실제로 보낼 때는 **Goal 전달**에서 수신자와 지시문을 확인하고 전송을 확정합니다.
+
+**여러 노드를 함께 옮기려면** Ctrl을 누르고 노드를 하나씩 클릭하거나 빈 곳에서 드래그하세요. 점선 사각형 안에 있거나 테두리에 닿은 노드가 선택됩니다. 선택한 노드 하나를 끌면 모두 함께 이동하고, **Ctrl+Z** 한 번으로 이동을 되돌릴 수 있습니다.
 
 ![Agent Goal Designer에서 예제 프로젝트의 개발 세션을 선택하고 테스트와 코드 리뷰를 연결한 화면](./AgentGoalDistributeEngine/assets/routing.png)
 
