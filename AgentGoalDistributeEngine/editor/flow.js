@@ -175,6 +175,42 @@ const GoalFlow = (() => {
     });
     return { version: 1, goal: field(d.goal, 2000), mode: d.mode, nodes, edges };
   }
+  function copyNodes(graph, selected) {
+    const nodes = graph.nodes.filter((n) => selected.has(n.id));
+    const edges = graph.edges.filter(([from, to]) => selected.has(from) && selected.has(to));
+    return nodeFragment({ version: 1, nodes, edges });
+  }
+  function nodeFragment(value) {
+    requireThat(value?.version === 1 && value.nodes?.length, '먼저 복사할 목표 노드를 선택하세요.');
+    const { nodes, edges } = parse({
+      version: 1,
+      mode: 'ordered',
+      goal: '',
+      nodes: value.nodes,
+      edges: value.edges
+    });
+    requireThat(
+      plan({ nodes, edges }).order.length === nodes.length,
+      '순환 연결이 있는 노드는 붙여넣을 수 없습니다.'
+    );
+    return { version: 1, nodes, edges };
+  }
+  function pasteNodes(graph, fragment, offset, newId) {
+    const { nodes, edges } = nodeFragment(fragment);
+    requireThat(
+      graph.nodes.length + nodes.length <= MAX,
+      '붙여넣으면 트리 하나의 최대 노드 수 40개를 넘습니다.'
+    );
+    requireThat(graph.edges.length + edges.length <= 120, '붙여넣으면 최대 연결 수 120개를 넘습니다.');
+    const ids = new Map(nodes.map((n) => [n.id, newId()]));
+    const added = nodes.map((n) => ({ ...n, id: ids.get(n.id), x: n.x + offset.x, y: n.y + offset.y }));
+    const next = parse({
+      ...graph,
+      nodes: [...graph.nodes, ...added],
+      edges: [...graph.edges, ...edges.map(([a, b]) => [ids.get(a), ids.get(b)])]
+    });
+    return { graph: next, selected: new Set(ids.values()) };
+  }
   function plan(d) {
     const next = new Map(),
       prev = new Map(),
@@ -341,6 +377,9 @@ const GoalFlow = (() => {
     validTreeKey,
     registration,
     projectDocument,
+    copyNodes,
+    nodeFragment,
+    pasteNodes,
     clone,
     parse,
     node,

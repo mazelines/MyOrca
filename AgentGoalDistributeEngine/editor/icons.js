@@ -25,6 +25,8 @@ const GoalIcons = (() => {
     file: 'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6',
     trash: 'M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7',
     copy: 'M9 9h12v12H9z M5 15H3V3h12v2',
+    paste: 'M8 5H5v16h14V5h-3 M9 3h6v4H9z M9 12h6 M9 16h6',
+    duplicate: 'M8 8h13v13H8z M4 16H3V3h13v1 M11 14.5h7 M14.5 11v7',
     reset: 'M3 10a9 9 0 1 1 1 7 M3 4v6h6',
     minus: 'M4 12h16',
     plus: 'M4 12h16 M12 4v16',

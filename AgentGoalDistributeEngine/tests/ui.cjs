@@ -162,6 +162,85 @@ async function testSelection(page, { loc, click, file, size, drag, snap }) {
   console.log('UI: Ctrl selection, marquee, group move, routing, cancellation and undo/redo OK');
 }
 
+async function testClipboard(page, { loc, click, file }) {
+  const original = await file();
+  await click('[data-id="n0"]');
+  await loc('[data-id="n1"]').click({ modifiers: ['Control'] });
+  await page.keyboard.press('Control+c');
+  const part = await page.evaluate(() => window.orca.storage.get('clipboard.nodes.v1'));
+  assert.deepEqual(Object.keys(part).sort(), ['edges', 'nodes', 'version']);
+  assert.equal(part.nodes.length, 2);
+  assert.deepEqual(part.edges, [['n0', 'n1']]);
+  // A fresh editor frame can only share plugin storage, not graph or session state.
+  const tab = await page.context().newPage();
+  try {
+    tab.setDefaultTimeout(3500);
+    await tab.exposeFunction('readStorage', (key) => page.evaluate((id) => window.orca.storage.get(id), key));
+    await tab.addInitScript(
+      (value) => {
+        window.orca = {
+          storage: { get: window.readStorage },
+          document: {
+            session: async () => ({
+              value,
+              readOnly: false,
+              change(text) {
+                window.savedText = text;
+              },
+              onReplace() {}
+            })
+          }
+        };
+      },
+      JSON.stringify({ ...Flow.preset(4), goal: 'Other tab' })
+    );
+    await tab.goto(page.url());
+    await tab.locator('#pasteNodes').click();
+    await tab.waitForFunction(() => !!window.savedText);
+    const saved = await tab.evaluate(() => JSON.parse(window.savedText));
+    assert.equal(saved.nodes.length, 2);
+    assert.equal(saved.goal, 'Other tab');
+    assert.equal(saved.version, 1);
+    assert.deepEqual(saved.edges, [[saved.nodes[0].id, saved.nodes[1].id]]);
+  } finally {
+    await tab.close();
+  }
+  await click('.sessionRow:last-child');
+  const destination = await file();
+  await page.keyboard.press('Control+v');
+  await page.waitForFunction(() => document.querySelectorAll('.node.selected').length === 2);
+  const next = await file(),
+    added = next.nodes.slice(destination.nodes.length);
+  assert.equal(added.length, 2);
+  assert.equal(next.goal, destination.goal);
+  assert.equal(next.mode, destination.mode);
+  assert.equal(added[1].x - added[0].x, part.nodes[1].x - part.nodes[0].x);
+  assert.equal(added[1].y - added[0].y, part.nodes[1].y - part.nodes[0].y);
+  assert.deepEqual(next.edges.slice(destination.edges.length), [[added[0].id, added[1].id]]);
+  assert.deepEqual(next.nodes.slice(0, destination.nodes.length), destination.nodes);
+  assert.equal(await loc('.sessionRow:last-child').getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), destination);
+  await page.keyboard.press('Control+y');
+  assert.deepEqual(await file(), next);
+  await page.keyboard.press('Control+z');
+  await click('.sessionRow:first-child');
+  assert.deepEqual(await file(), original);
+  await click('[data-id="n1"]');
+  await click('#copyNodes');
+  await loc('#goal').focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+c');
+  assert.equal(await page.evaluate(() => window.orca.storage.get('clipboard.nodes.v1').nodes.length), 1);
+  await click('.sessionRow:last-child');
+  await click('#pasteNodes');
+  assert.equal((await file()).nodes.length, destination.nodes.length + 1);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await file(), destination);
+  assert.equal(await page.evaluate(() => window.sent.length), 0);
+  console.log('UI: cross-session copy and paste, links, text editing, selection, undo and redo OK');
+}
+
 async function testSaveChoices(page, { loc, click }) {
   const count = () => page.evaluate(() => window.saveCalls || 0);
   const before = await count();
@@ -303,7 +382,8 @@ async function testReopen(page, { loc, click }) {
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 1420, height: 860 } });
+    const context = await browser.newContext({ viewport: { width: 1420, height: 860 } });
+    const page = await context.newPage();
     const errors = [];
     page.setDefaultTimeout(3500);
     page.on('pageerror', (e) => {
@@ -463,7 +543,7 @@ async function run() {
     assert.deepEqual(await file(), Flow.preset(0));
     await click('.sessionRow:first-child');
     await loc('#goal').fill('결제 재시도 시 중복 주문 방지');
-    await click('.sessionRow:last-child');
+    await testClipboard(page, { loc, click, file });
     assert.equal(await loc('#goal').inputValue(), '');
     await loc('#goal').fill('리뷰 전용');
     await click('.tile[data-type="Polishing"]');

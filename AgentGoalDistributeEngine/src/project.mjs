@@ -67,7 +67,7 @@ async function git(root, ...args) {
   });
   return stdout.trim();
 }
-async function indexState(root, relative, kind) {
+export async function indexState(root, relative, kind) {
   if (kind !== 'git') return { warning: 'Git 프로젝트가 아니어서 로컬 파일만 저장합니다.' };
   try {
     if ((await realpath(await git(root, 'rev-parse', '--show-toplevel'))) !== root)
@@ -91,8 +91,8 @@ function cleanFilename(name) {
   return name + '.agoal';
 }
 
-const maxBytes = 4 * 1024 * 1024;
-async function readTarget(dir, file) {
+export const maxBytes = 4 * 1024 * 1024;
+export async function readTarget(dir, file) {
   const folder = await stat(dir);
   if (!folder) return null;
   ensure(
@@ -130,7 +130,7 @@ async function writeGoal({ dir, file, prev }, bytes) {
     await unlink(tmp).catch(() => {});
   }
 }
-async function stageGoal({ root, dir, file, relative, kind, index }, bytes) {
+export async function stageGoal({ root, dir, file, relative, kind, index }, bytes, signal) {
   if (index.warning) return { staged: false, warning: index.warning };
   try {
     const current = await indexState(root, relative, kind);
@@ -138,7 +138,8 @@ async function stageGoal({ root, dir, file, relative, kind, index }, bytes) {
       current.warning ||
       current.entries !== index.entries ||
       current.staged !== index.staged ||
-      !(await readTarget(dir, file))?.equals(bytes)
+      !(await readTarget(dir, file))?.equals(bytes) ||
+      signal?.aborted
     )
       return { staged: false, warning: '저장 중 파일 또는 Git 상태가 바뀌어 스테이징을 건너뛰었습니다.' };
     await git(root, 'add', '--', relative);

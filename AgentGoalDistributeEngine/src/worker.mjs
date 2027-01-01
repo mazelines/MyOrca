@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import Flow from '../editor/flow.js';
 import { projectSaver } from './project.mjs';
+import { editorSaveStager } from './editor-save.mjs';
 import { projectHandles } from './handles.mjs';
 
 const execute = promisify(execFile);
@@ -269,6 +270,10 @@ export default function activate(orca) {
   const service = dispatcher();
   const handles = projectHandles(service.registry);
   const saver = projectSaver(service.registry);
+  const stager = editorSaveStager(
+    async () => (await cli('worktree', 'ps', '--limit', '1000')).worktrees,
+    (message) => orca.log(message)
+  );
   const saving = (fn) => async (input) => {
     try {
       return await fn(input);
@@ -277,6 +282,7 @@ export default function activate(orca) {
     }
   };
   const handlers = [
+    orca.hooks.on('editor.save.before', stager.beforeSave),
     orca.panels.handle('projects.pick', (input) => handles.start(input)),
     orca.panels.handle('projects.pickStatus', (input) => handles.status(input)),
     orca.panels.handle('project.prepare', saving(saver.prepare)),
@@ -293,6 +299,7 @@ export default function activate(orca) {
     orca.panels.handle('receipt', (input) => service.check(input?.id))
   ];
   return () => {
+    stager.dispose();
     handles.close();
     handlers.forEach((h) => h.dispose());
   };

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-goal-distribute-engine",
   "name": "AgentGoalDistributeEngine",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "author": { "name": "MazeLine" },
   "icon": "assets/icon.png",
   "description": "Agent Goal Designer에서 개발 단계를 연결해 목표를 저장하고, 선택한 로컬 Orca 에이전트 채팅에 지시문을 전달합니다.",
@@ -12,6 +12,7 @@
   "main": "src/worker.mjs",
   "capabilities": [{ "kind": "storage:own" }],
   "contributes": {
+    "hooks": [{ "event": "editor.save.before", "onError": "pass" }],
     "customEditors": [
       {
         "id": "designer",

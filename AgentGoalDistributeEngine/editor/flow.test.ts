@@ -133,6 +133,46 @@ test('Orca save flush and external replacement keep valid graph JSON', async () 
   doc.dispose();
   host.dispose();
 });
+test('node clipboard projects only the selection and preserves the destination', () => {
+  const graph = example(3);
+  graph.nodes[4].vcs = 'svn';
+  const part = Flow.copyNodes(graph, new Set(['n3', 'n4', '@projectNode']));
+  assert.equal(part.nodes.length, 2);
+  assert.equal(part.nodes[1].vcs, 'svn');
+  assert.deepEqual(part.edges, [['n3', 'n4']]);
+  const target = example(1);
+  let serial = 0;
+  const pasted = Flow.pasteNodes(target, part, { x: 12, y: 14 }, () => 'copy' + ++serial);
+  assert.equal(pasted.graph.nodes[3].vcs, 'svn');
+  assert.deepEqual(pasted.graph.edges.at(-1), ['copy1', 'copy2']);
+  assert.deepEqual(target, example(1));
+  assert.throws(() => Flow.copyNodes(graph, new Set(['@sessionNode'])));
+  assert.throws(() => Flow.pasteNodes(target, part, { x: 0, y: 0 }, () => 'n0'), /중복/);
+  assert.throws(() => Flow.nodeFragment({ ...part, edges: [['n3', 'n0']] }));
+  assert.throws(
+    () =>
+      Flow.nodeFragment({
+        ...part,
+        edges: [
+          ['n3', 'n4'],
+          ['n4', 'n3']
+        ]
+      }),
+    /순환/
+  );
+  const full = {
+    ...target,
+    nodes: Array.from({ length: Flow.MAX }, (_, i) => Flow.node('Testing', 'n' + i, 0, 0))
+  };
+  assert.throws(() => Flow.pasteNodes(full, part, { x: 0, y: 0 }, () => 'new'), /40/);
+});
+test('editor hook passes other text saves through without interception', async () => {
+  const instance = await mountWorker(worker, { host: mockHost() });
+  const event = { workspaceId: null, path: 'notes.md', text: 'example' };
+  assert.deepEqual(await instance.hooks.fire('editor.save.before', event), { kind: 'continue', event });
+  assert.deepEqual(instance.logs, []);
+  await instance.deactivate();
+});
 test('activation does not send or collect sessions', async () => {
   const instance = await mountWorker(worker, { host: mockHost() });
   assert.deepEqual(instance.posts, []);

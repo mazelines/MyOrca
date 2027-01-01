@@ -160,6 +160,8 @@ function focusNode(id) {
 function controls() {
   $('undo').disabled = locked || !undo.length;
   $('redo').disabled = locked || !redo.length;
+  $('copyNodes').disabled = !graph.nodes.some((node) => selected.has(node.id));
+  $('pasteNodes').disabled = locked;
   $('duplicate').disabled = locked || !current();
   $('remove').disabled = !canRemove();
   $('arrange').disabled = locked || !graph.nodes.length;
@@ -963,6 +965,102 @@ $('fit').onclick = fit;
 $('minus').onclick = () => zoom(viewport.z / 1.2);
 $('plus').onclick = () => zoom(viewport.z * 1.2);
 $('zoom').onclick = () => zoom(1);
+// Shared across isolated editor frames without putting prompts on the OS clipboard.
+const clipboardKey = 'clipboard.nodes.v1';
+let copying = null;
+async function copySelection() {
+  if (copying) return;
+  const part = F.copyNodes(graph, selected);
+  try {
+    copying = window.orca.storage.set(clipboardKey, part);
+    await copying;
+    message('목표 노드 ' + part.nodes.length + '개 복사 · Ctrl+V로 붙여넣기');
+  } catch {
+    message('노드를 복사할 수 없습니다. 플러그인 저장 공간을 확인하세요.');
+  } finally {
+    copying = null;
+  }
+}
+function pasteOffset(nodes) {
+  const left = Math.min(...nodes.map((n) => n.x)),
+    top = Math.min(...nodes.map((n) => n.y));
+  const width = Math.max(...nodes.map((n) => n.x)) + W - left;
+  const height = Math.max(...nodes.map((n) => n.y)) + H - top;
+  const center =
+    canvas.matches(':hover') && mouse
+      ? mouse
+      : at({ x: canvas.clientWidth / 2, y: (canvas.clientHeight - 54) / 2 });
+  const origin = { x: Math.round(center.x - width / 2 - left), y: Math.round(center.y - height / 2 - top) };
+  const boxes = [...graph.nodes.map(({ x, y }) => ({ x, y, w: W, h: H })), ...Object.values(routing.boxes)];
+  // Shift the entire group as one unit, keeping every internal relative position.
+  const available = (dx, dy) =>
+    nodes.every((n) => {
+      const x = n.x + dx,
+        y = n.y + dy;
+      return (
+        Math.abs(x) <= 50000 &&
+        Math.abs(y) <= 50000 &&
+        boxes.every(
+          (b) => x + W + 16 <= b.x || x >= b.x + b.w + 16 || y + H + 16 <= b.y || y >= b.y + b.h + 16
+        )
+      );
+    });
+  for (let radius = 0; radius <= boxes.length + 1; radius++) {
+    for (let i = -radius; i <= radius; i++) {
+      for (const [col, row] of [
+        [i, radius],
+        [radius, i],
+        [i, -radius],
+        [-radius, i]
+      ]) {
+        const x = origin.x + col * (W + 28),
+          y = origin.y + row * (H + 28);
+        if (available(x, y)) return { x, y };
+      }
+    }
+  }
+  throw Error('빈 공간으로 이동한 뒤 다시 붙여넣으세요.');
+}
+async function pasteSelection() {
+  if (locked || gesture || $('pasteNodes').disabled) return;
+  const target = graph;
+  $('pasteNodes').disabled = true;
+  try {
+    if (copying) await copying;
+    const value = await window.orca.storage.get(clipboardKey);
+    if (target !== graph || locked || gesture || document.querySelector('dialog[open]')) return;
+    if (!value) return message('먼저 목표 노드를 Ctrl+C로 복사하세요.');
+    const part = F.nodeFragment(value);
+    const result = F.pasteNodes(graph, part, pasteOffset(part.nodes), uid);
+    record();
+    clearGesture();
+    graph = result.graph;
+    selected = result.selected;
+    link = null;
+    write();
+    render();
+    if (
+      automatic ||
+      graph.nodes.some(
+        (n) =>
+          selected.has(n.id) &&
+          (n.x * viewport.z + viewport.x < 0 ||
+            n.y * viewport.z + viewport.y < 0 ||
+            (n.x + W) * viewport.z + viewport.x > canvas.clientWidth ||
+            (n.y + H) * viewport.z + viewport.y > canvas.clientHeight - 54)
+      )
+    )
+      fit();
+    canvas.focus({ preventScroll: true });
+    message('노드 ' + selected.size + '개 붙여넣기 · Ctrl+Z로 취소');
+  } catch (error) {
+    message(error.message || '노드를 붙여넣지 못했습니다.');
+  } finally {
+    $('pasteNodes').disabled = locked;
+  }
+}
+$('copyNodes').onclick = copySelection;
+$('pasteNodes').onclick = pasteSelection;
 $('duplicate').onclick = () => {
   const n = current();
   if (n) add(n.type, { x: n.x + W / 2 + 28, y: n.y + H / 2 + H + 24 }, n);
@@ -1009,8 +1107,17 @@ document.addEventListener('keydown', (e) => {
     drawNodes();
     return;
   }
-  if (gesture || e.target.closest('input,textarea,select,[contenteditable],.routeNode')) return;
+  if (gesture || e.isComposing || e.target.closest('input,textarea,select,[contenteditable]')) return;
   const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === 'c' || k === 'v')) {
+    if (k === 'c' && !window.getSelection()?.isCollapsed) return;
+    const button = $(k === 'c' ? 'copyNodes' : 'pasteNodes');
+    if (button.disabled) return;
+    e.preventDefault();
+    if (!e.repeat) button.click();
+    return;
+  }
+  if (e.target.closest('.routeNode')) return;
   if (e.ctrlKey || e.metaKey) {
     if (k === 'z' || k === 'y') {
       e.preventDefault();
