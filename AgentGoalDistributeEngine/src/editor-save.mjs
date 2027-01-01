@@ -15,7 +15,9 @@ async function identify(rows, workspaceId, path) {
   const candidates = rows.filter(
     (w) =>
       w.hostId === 'local' &&
-      w.workspaceKind === 'git' &&
+      (w.workspaceKind === 'git' || w.workspaceKind === 'folder-workspace') &&
+      !w.bot &&
+      !w.botHome &&
       !w.isArchived &&
       localPath(w.path) &&
       isAbsolute(w.path) &&
@@ -27,8 +29,10 @@ async function identify(rows, workspaceId, path) {
   if (!under(root, file)) return;
   const name = relative(root, file);
   if (process.platform === 'win32' && name.includes(':')) return;
-  const dir = dirname(file);
-  if ((await realpath(dir)) !== dir) return;
+  const dir = await realpath(dirname(file));
+  if (relative(dir, dirname(file)) !== '') return;
+  // Windows editors may pass differently cased directory names. Use the real
+  // spelling for readTarget's link check. indexState still requires a Git root.
   return { root, dir, file, relative: name.split(sep).join('/'), kind: 'git' };
 }
 async function stamp(file) {
@@ -43,20 +47,25 @@ async function stamp(file) {
 }
 const normalized = (text) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
-// No after-save hook exists. Wait outside the hook for a new disk version matching
-// the exact saved text. A cancelled, denied or superseded save must never run git add.
+// Ctrl+S after autosave may not rewrite the file. A stable matching disk copy
+// also counts, even when the index still contains an earlier revision.
 async function afterWrite(target, before, text, signal) {
   const expected = normalized(text);
-  for (const ms of [45, 80, 120, 180, 260, 350, 500, 700, 900, 1100]) {
+  let checked = null;
+  const waits = [45, 100, 160, 200, 260, 350, 500, 700, 900, 1100];
+  for (const [attempt, ms] of waits.entries()) {
     await delay(ms, undefined, { signal });
     const next = await stamp(target.file);
-    if (!next || next === before) continue;
+    // Give a pending write a chance to replace the old copy before reading it.
+    if (!next || next === checked || (attempt === 0 && next === before)) continue;
     const bytes = await readTarget(target.dir, target.file);
+    checked = next;
     if (!bytes || normalized(bytes.toString('utf8')) !== expected) continue;
     if (signal.aborted) return;
     if ((await stamp(target.file)) !== next) continue;
     return stageGoal(target, bytes, signal);
   }
+  return { warning: 'Goal 저장 내용을 디스크에서 확인하지 못해 스테이징을 건너뛰었습니다.' };
 }
 
 export function editorSaveStager(listWorktrees, log) {
@@ -95,7 +104,12 @@ export function editorSaveStager(listWorktrees, log) {
       };
       const item = await Promise.race([snapshot(), delay(1450, null, { signal: deadline.signal })]);
       if (!item || task.signal.aborted) {
-        if (item === null) log('저장 경로 확인 시간 초과로 자동 스테이징을 건너뛰었습니다.');
+        if (!task.signal.aborted)
+          log(
+            item === null
+              ? '저장 경로 확인 시간 초과로 자동 스테이징을 건너뛰었습니다.'
+              : '저장한 Goal 파일의 로컬 작업공간을 확인할 수 없어 스테이징을 건너뛰었습니다.'
+          );
         task.abort();
         return finish();
       }
@@ -105,7 +119,11 @@ export function editorSaveStager(listWorktrees, log) {
       }
       void afterWrite(item.target, item.before, text, task.signal)
         .then((result) => {
-          if (result?.warning) log(result.warning);
+          if (task.signal.aborted || !result) return;
+          log(
+            result.warning ||
+              (result.staged ? 'Goal 파일 스테이징 완료' : 'Goal 파일에 커밋할 변경 사항이 없습니다.')
+          );
         })
         .catch(() => {
           if (!task.signal.aborted) log('저장한 Goal 파일의 스테이징을 확인하세요.');

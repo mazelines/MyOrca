@@ -10,12 +10,18 @@ import { editorSaveStager } from '../src/editor-save.mjs';
 const tmp = await realpath(await mkdtemp(join(tmpdir(), 'agoal-ctrl-s-')));
 const root = join(tmp, 'work');
 const row = { worktreeId: 'active', workspaceKind: 'git', hostId: 'local', path: root };
+const folder = { ...row, worktreeId: 'folder', workspaceKind: 'folder-workspace' };
 const logs = [];
 let queries = 0;
 const service = editorSaveStager(
   async () => {
     queries++;
-    return [row, { ...row, hostId: 'ssh', worktreeId: 'remote' }];
+    return [
+      row,
+      { ...row, hostId: 'ssh', worktreeId: 'remote' },
+      { ...folder, worktreeId: 'subdir', path: join(root, 'plans') },
+      { ...folder, path: join(tmp, 'folder') }
+    ];
   },
   (s) => logs.push(s)
 );
@@ -43,21 +49,35 @@ try {
   for (const wrong of ['notes.txt', '../escape.agoal', '//server/share/a.agoal', 'document.agoal.bak'])
     await service.beforeSave({ ...event, path: wrong });
   assert.equal(queries, 0);
+  // The host can skip the disk write on Ctrl+S after autosave. Even if no timestamp
+  // changes, the explicit save must replace the older index entry with the disk bytes.
+  await writeFile(file, 'staged draft');
+  git('add', '--', path);
   await writeFile(file, event.text);
-  await service.beforeSave(event);
   await delay(180);
-  assert.equal(entry(), '', 'no write, even with identical old contents');
+  assert.equal(git('show', ':' + path), 'staged draft', 'autosave alone must not stage');
+  await service.beforeSave(event);
+  await eventually(() => logs.some((s) => s.includes('스테이징 완료')));
+  assert.equal(git('show', ':' + path), event.text.trim());
+  const initial = entry();
+  await writeFile(file, 'unstaged changes');
+  await service.beforeSave({ ...event, text: 'cancelled edit' });
+  await eventually(() => logs.some((s) => s.includes('디스크에서 확인하지 못해')));
+  assert.equal(entry(), initial, 'cancelled edit is never staged');
   await service.beforeSave(event);
   await writeFile(file, 'different contents');
   await delay(180);
-  assert.equal(entry(), '', 'do not stage another edit');
-  await service.beforeSave(event);
-  await writeFile(join(root, 'temp'), event.text.replace('\n', '\r\n'));
+  assert.equal(entry(), initial, 'do not stage another edit');
+  const changed = { ...event, text: '{"goal":"changed"}\n' };
+  await service.beforeSave(changed);
+  await writeFile(join(root, 'temp'), changed.text.replace('\n', '\r\n'));
   await rename(join(root, 'temp'), file);
-  await eventually(() => entry() !== '');
-  assert.equal(git('show', ':' + path), event.text.trim());
+  await eventually(() => entry() !== initial);
+  assert.equal(git('show', ':' + path), changed.text.trim());
   const first = entry();
   await service.beforeSave({ ...event, workspaceId: 'remote' });
+  await service.beforeSave({ ...event, workspaceId: 'subdir', path: 'goal 1.agoal' });
+  assert(logs.some((s) => s.includes('Git 루트')));
   await service.beforeSave({ ...event, path: join(tmp, 'outside.agoal') });
   await service.beforeSave({ ...event, workspaceId: null });
   await writeFile(file, 'not the current file');
@@ -70,6 +90,18 @@ try {
   await writeFile(second, 'draft');
   await eventually(() => !!git('ls-files', '--stage', '--', 'second.agoal'));
   assert.equal(git('show', ':second.agoal'), 'draft');
+  // A folder workspace may itself be a Git root. Never stage in its parent.
+  const folderRoot = join(tmp, 'folder');
+  await mkdir(folderRoot);
+  const folderEvent = { ...event, workspaceId: 'folder', path: 'first.AGOAL' };
+  await writeFile(join(folderRoot, folderEvent.path), '\uFEFF' + event.text.replace('\n', '\r\n'));
+  await service.beforeSave(folderEvent);
+  assert(logs.some((s) => s.includes('Git 상태를 확인할 수 없어')));
+  git('init', '-q', '-b', 'main', folderRoot);
+  await service.beforeSave(folderEvent);
+  await eventually(() => !!git('-C', folderRoot, 'ls-files', '--stage', '--', folderEvent.path));
+  assert.equal(git('-C', folderRoot, 'show', ':' + folderEvent.path), event.text.trim());
+  assert.equal(git('ls-files', '--stage', '--', folderEvent.path), '');
   await service.beforeSave({ ...event, text: 'earlier' });
   await service.beforeSave({ ...event, text: 'last' });
   await writeFile(file, 'earlier');
@@ -83,7 +115,7 @@ try {
   await writeFile(file, 'user stage');
   git('add', '--', path);
   await writeFile(file, 'automatic');
-  await eventually(() => logs.some((s) => s.includes('Git 상태')));
+  await eventually(() => logs.some((s) => s.includes('Git 상태가 바뀌어')));
   assert.equal(git('show', ':' + path), 'user stage');
   await mkdir(join(tmp, 'external'));
   await symlink(
@@ -103,7 +135,7 @@ try {
   assert.equal(git('rev-list', '--all'), '');
   assert(!logs.some((l) => l.includes(event.text)));
   console.log(
-    'Ctrl+S: disk confirmation, CRLF, creation, cancellation, rapid saves, isolated index and disposal OK'
+    'Ctrl+S: autosaved/unchanged, CRLF/BOM, folder roots, creation, cancellation, rapid saves, index and disposal OK'
   );
 } finally {
   service.dispose();
