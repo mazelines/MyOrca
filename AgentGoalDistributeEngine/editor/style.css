@@ -922,6 +922,31 @@ dialog select,
 #sendDialog {
   width: min(640px, 95vw);
 }
+#saveDialog .dialogActions {
+  flex-wrap: wrap;
+}
+#saveCancel {
+  margin-right: auto;
+}
+#saveAs {
+  border-color: var(--stroke);
+}
+#savePath {
+  margin: 8px 0 0;
+}
+#saveNotice,
+#saveResult:not(:empty) {
+  margin: 12px 0 0;
+  color: var(--main);
+  white-space: pre-line;
+}
+#saveNotice,
+#saveResult.warning {
+  color: var(--danger);
+}
+#saveResult:empty {
+  display: none;
+}
 #output {
   font:
     12px/1.65 Consolas,

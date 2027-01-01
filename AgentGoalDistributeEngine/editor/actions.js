@@ -195,33 +195,65 @@ function forProject(key) {
   // Do not export another project's working draft or session identity.
   return F.projectDocument(F.clone(graph), selectedTrees, key);
 }
-async function prepareSave() {
-  const round = ++saveRound,
-    project = routing.project();
-  $('saveConfirm').disabled = true;
+function resetSaveChoice() {
+  clearTimeout(nameDelay);
+  saveRound++;
   saveRequest = null;
+  $('saveNotice').hidden = $('saveAs').hidden = true;
   $('saveResult').textContent = '';
-  if (!project) {
-    $('savePath').textContent = '먼저 프로젝트를 지정하세요.';
-    return;
-  }
+  $('saveResult').classList.remove('warning');
+  $('saveConfirm').textContent = '저장';
+  $('saveConfirm').disabled = true;
+  $('saveConfirm').hidden = false;
+}
+function saveError(text) {
+  $('saveResult').textContent = text;
+  $('saveResult').classList.add('warning');
+  $('saveConfirm').textContent = '다시 확인';
+  $('saveConfirm').disabled = false;
+}
+async function prepareSave() {
+  resetSaveChoice();
+  const round = saveRound,
+    project = routing.project();
   const name = $('saveName')
     .value.trim()
     .replace(/\.agoal$/i, '');
-  $('savePath').textContent = '경로와 브랜치 확인 중…';
+  if (!project || !name) {
+    $('savePath').textContent = project ? '파일 이름을 입력하세요.' : '먼저 프로젝트를 지정하세요.';
+    return;
+  }
+  $('savePath').textContent = '저장 경로 확인 중…';
   try {
     const r = await rpc('project.prepare', { workspace: project.workspace, name });
     if (round !== saveRound || !$('saveDialog').open) return;
     if (r.error) {
-      $('savePath').textContent = r.error;
+      $('savePath').textContent = '';
+      return saveError(r.error);
+    }
+    // An older worker would commit and push on project.save.
+    if (r.stageOnly !== true) {
+      $('savePath').textContent = '저장 정책이 다릅니다. 플러그인을 업데이트하고 탭을 다시 열어 주세요.';
       return;
     }
-    $('savePath').textContent =
-      r.file + '\n' + r.remote + ' / ' + r.branch + (r.exists ? ' · 기존 파일을 갱신합니다.' : ' · 새 파일');
-    saveRequest = { name, workspace: project.workspace, token: r.token };
+    $('savePath').textContent = r.file;
+    const warnings = [];
+    if (r.exists) {
+      warnings.push(
+        r.staged
+          ? '덮어쓰면 기존 파일과 이 파일의 스테이징 내용이 함께 바뀝니다.'
+          : '같은 이름의 파일이 있습니다. 덮어쓰면 기존 내용이 바뀝니다.'
+      );
+    }
+    if (r.warning) warnings.push(r.warning);
+    $('saveNotice').textContent = warnings.join('\n');
+    $('saveNotice').hidden = !warnings.length;
+    $('saveAs').hidden = !r.exists;
+    $('saveConfirm').textContent = r.exists ? '덮어쓰기' : '저장';
+    saveRequest = { name, workspace: project.workspace, token: r.token, overwrite: r.exists };
     $('saveConfirm').disabled = false;
   } catch {
-    if (round === saveRound) $('savePath').textContent = '프로젝트 정보를 읽을 수 없습니다.';
+    if (round === saveRound) saveError('프로젝트 정보를 읽을 수 없습니다.');
   }
 }
 $('export').onclick = () => {
@@ -231,16 +263,21 @@ $('export').onclick = () => {
     return message('저장할 프로젝트를 먼저 지정하세요.');
   }
   $('saveTarget').textContent = p.project;
+  $('saveCancel').textContent = '저장 안 함';
+  $('saveName').disabled = false;
   $('saveName').value = savedNames.get(p.workspace) || 'workflow';
   showDialog('saveDialog');
   prepareSave();
 };
 $('saveName').oninput = () => {
-  saveRound++;
-  clearTimeout(nameDelay);
-  saveRequest = null;
-  $('saveConfirm').disabled = true;
-  nameDelay = setTimeout(prepareSave, 350);
+  resetSaveChoice();
+  $('savePath').textContent = '';
+  nameDelay = setTimeout(prepareSave, 250);
+};
+$('saveAs').onclick = () => {
+  $('saveName').value = '';
+  prepareSave();
+  $('saveName').focus();
 };
 $('saveDialog').oncancel = (e) => {
   if (saving) e.preventDefault();
@@ -251,31 +288,39 @@ $('saveDialog').onclose = () => {
   saveRequest = null;
 };
 $('saveConfirm').onclick = async () => {
+  if (saving) return;
   const request = saveRequest;
-  if (!request || saving || request.workspace !== routing.project()?.workspace) return;
+  if (!request || request.workspace !== routing.project()?.workspace) return prepareSave();
   saving = true;
   saveRequest = null;
-  $('saveName').disabled = $('saveConfirm').disabled = true;
+  $('saveName').disabled = $('saveConfirm').disabled = $('saveAs').disabled = true;
   for (const b of $('saveDialog').querySelectorAll('.close')) b.disabled = true;
-  $('saveResult').textContent = '파일 저장과 원격 반영을 확인하고 있습니다…';
+  $('saveResult').textContent = '파일 저장 및 스테이징 중…';
   try {
     const r = await window.orca.plugin.request(
       'project.save',
       { ...request, confirmed: true, data: forProject(request.workspace) },
-      { timeoutMs: 100000 }
+      { timeoutMs: 60000 }
     );
-    if (r.error) {
-      $('saveResult').textContent = r.error;
-      return;
-    }
+    if (r.error) return saveError(r.error);
+    if (!r.saved) return saveError('저장 결과를 확인할 수 없습니다. 파일을 확인하세요.');
     savedNames.set(request.workspace, request.name);
-    $('saveResult').textContent =
-      (r.unchanged ? '변경 사항 없음' : '커밋 및 푸시 확인') + ' · ' + r.commit.slice(0, 8);
+    $('saveConfirm').hidden = $('saveAs').hidden = $('saveNotice').hidden = true;
+    $('saveCancel').textContent = '닫기';
+    $('saveResult').classList.toggle('warning', !!r.warning);
+    $('saveResult').textContent = r.warning
+      ? '파일 저장 완료 · 스테이징을 확인하세요.\n' + r.warning
+      : r.staged
+        ? '저장 및 스테이징 완료'
+        : '저장 완료 · 스테이징할 변경 사항이 없습니다.';
+    $('saveCancel').disabled = false;
+    $('saveCancel').focus();
   } catch {
-    $('saveResult').textContent = '저장 결과를 확인할 수 없습니다. 프로젝트 Git 상태를 확인하세요.';
+    saveError('저장 결과를 확인할 수 없습니다. 파일과 Git 상태를 확인하세요.');
   } finally {
     saving = false;
-    $('saveName').disabled = false;
+    $('saveName').disabled = $('saveConfirm').hidden;
+    $('saveAs').disabled = false;
     for (const b of $('saveDialog').querySelectorAll('.close')) b.disabled = false;
   }
 };

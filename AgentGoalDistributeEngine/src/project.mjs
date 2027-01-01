@@ -2,7 +2,18 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, isAbsolute } from 'node:path';
-import { lstat, realpath, readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
+import {
+  constants,
+  copyFile,
+  lstat,
+  realpath,
+  readFile,
+  writeFile,
+  mkdir,
+  rename,
+  link,
+  unlink
+} from 'node:fs/promises';
 import Flow from '../editor/flow.js';
 
 const execute = promisify(execFile);
@@ -38,25 +49,36 @@ function serialize(data, workspace) {
   const base = Flow.parse(data?.version === 2 ? data.base : data);
   return Flow.projectDocument(base, trees, workspace);
 }
-function matchesLegacy(previous, next) {
-  // Allow only a lossless registration upgrade. Never drop unknown fields or existing pins.
-  if (previous?.version === 1)
-    return !next.trees.length && JSON.stringify(previous) === JSON.stringify(next.base);
-  if (previous?.version !== 2) return false;
-  const { base, trees } = next;
-  return JSON.stringify(previous) === JSON.stringify({ version: 2, base, trees });
-}
+
 async function git(root, ...args) {
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_LITERAL_PATHSPECS: '1',
+    GIT_NO_LAZY_FETCH: '1'
+  };
+  // A worker launched from a Git command must not inherit another repository's index.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[key];
+  const { stdout } = await execute('git', ['-C', root, ...args], {
+    env,
+    windowsHide: true,
+    timeout: 5000,
+    maxBuffer: 1024 * 1024
+  });
+  return stdout.trim();
+}
+async function indexState(root, relative, kind) {
+  if (kind !== 'git') return { warning: 'Git 프로젝트가 아니어서 로컬 파일만 저장합니다.' };
   try {
-    const { stdout } = await execute('git', ['-C', root, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LITERAL_PATHSPECS: '1' },
-      windowsHide: true,
-      timeout: 25000,
-      maxBuffer: 1024 * 1024
-    });
-    return stdout.trim();
+    if ((await realpath(await git(root, 'rev-parse', '--show-toplevel'))) !== root)
+      return { warning: 'Git 루트가 달라 이 폴더에는 파일만 저장합니다.' };
+    const entries = await git(root, 'ls-files', '--stage', '--', relative);
+    if (/^\d+ [a-f0-9]+ [123]\t/m.test(entries))
+      return { warning: '이 파일에 병합 충돌이 있어 자동 스테이징을 건너뜁니다.' };
+    const staged = !!(await git(root, 'diff', '--cached', '--name-only', '--', relative));
+    return { entries, staged };
   } catch {
-    throw Error('Git ' + args[0] + ' 실패 · 현재 브랜치, 저장소 상태와 원격 인증을 확인하세요.');
+    return { warning: 'Git 상태를 확인할 수 없어 로컬 파일만 저장합니다.' };
   }
 }
 function cleanFilename(name) {
@@ -68,165 +90,126 @@ function cleanFilename(name) {
   );
   return name + '.agoal';
 }
+
+const maxBytes = 4 * 1024 * 1024;
+async function readTarget(dir, file) {
+  const folder = await stat(dir);
+  if (!folder) return null;
+  ensure(
+    folder.isDirectory() && !folder.isSymbolicLink() && (await realpath(dir)) === dir,
+    'AgentGoals가 실제 프로젝트 폴더인지 확인하세요.'
+  );
+  const existing = await stat(file);
+  if (!existing) return null;
+  ensure(
+    existing.isFile() && !existing.isSymbolicLink() && existing.size < maxBytes,
+    '4MB 미만의 일반 Goal 파일만 저장할 수 있습니다.'
+  );
+  return readFile(file);
+}
+async function writeGoal({ dir, file, prev }, bytes) {
+  if (!(await stat(dir))) await mkdir(dir);
+  ensure((await realpath(dir)) === dir, '프로젝트 경로가 변경되었습니다.');
+  const tmp = join(dir, '.' + randomUUID() + '.tmp');
+  try {
+    await writeFile(tmp, bytes, { flag: 'wx' });
+    const now = await readTarget(dir, file);
+    ensure(prev ? now?.equals(prev) : !now, '저장 중 파일이 변경되었습니다. 다시 확인하세요.');
+    // A new name must never replace a file created after the confirmation.
+    if (prev) await rename(tmp, file);
+    else {
+      try {
+        await link(tmp, file);
+      } catch (error) {
+        // Some removable drives and shared folders do not support hard links.
+        if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(error.code)) throw error;
+        await copyFile(tmp, file, constants.COPYFILE_EXCL);
+      }
+    }
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+async function stageGoal({ root, dir, file, relative, kind, index }, bytes) {
+  if (index.warning) return { staged: false, warning: index.warning };
+  try {
+    const current = await indexState(root, relative, kind);
+    if (
+      current.warning ||
+      current.entries !== index.entries ||
+      current.staged !== index.staged ||
+      !(await readTarget(dir, file))?.equals(bytes)
+    )
+      return { staged: false, warning: '저장 중 파일 또는 Git 상태가 바뀌어 스테이징을 건너뛰었습니다.' };
+    await git(root, 'add', '--', relative);
+    const staged = !!(await git(root, 'diff', '--cached', '--name-only', '--', relative));
+    return { staged };
+  } catch {
+    return { staged: false, warning: '스테이징 실패 · Git 잠금, 쓰기 권한과 .gitignore를 확인하세요.' };
+  }
+}
 export function projectSaver(registry) {
   const active = new Set();
-  async function inspect(input) {
-    const { workspace } = input;
+  async function inspect({ workspace, name }) {
     const row = (await registry()).find((w) => w.workspace === workspace);
-    ensure(row && row.kind === 'git' && isAbsolute(row.root), '등록된 로컬 Git 워크스페이스를 선택하세요.');
+    ensure(
+      row && ['git', 'folder'].includes(row.kind) && isAbsolute(row.root),
+      '등록된 로컬 프로젝트를 선택하세요.'
+    );
     const root = await realpath(row.root);
-    ensure(
-      (await realpath(await git(root, 'rev-parse', '--show-toplevel'))) === root,
-      '선택한 폴더가 Git 루트와 다릅니다.'
-    );
-    const name = cleanFilename(input.name);
+    const filename = cleanFilename(name);
     const dir = join(root, 'AgentGoals'),
-      file = join(dir, name),
-      relative = 'AgentGoals/' + name;
-    const folder = await stat(dir);
-    ensure(
-      !folder || (folder.isDirectory() && !folder.isSymbolicLink() && (await realpath(dir)) === dir),
-      'AgentGoals가 실제 프로젝트 폴더인지 확인하세요.'
-    );
-    const existing = await stat(file);
-    ensure(
-      !existing || (existing.isFile() && !existing.isSymbolicLink() && existing.size < 4 * 1024 * 1024),
-      '일반 Goal 파일만 저장할 수 있습니다.'
-    );
-    const prev = existing ? await readFile(file) : null;
-    const branch = await git(root, 'branch', '--show-current');
-    ensure(branch, '작업 브랜치를 체크아웃하세요.');
-    const [remote, ref] = (
-      await git(
-        root,
-        'for-each-ref',
-        '--format=%(upstream:remotename)%09%(upstream:remoteref)',
-        'refs/heads/' + branch
-      )
-    ).split('\t');
-    ensure(
-      remote && remote !== '.' && !remote.startsWith('-') && ref === 'refs/heads/' + branch,
-      '같은 이름의 원격 추적 브랜치를 연결하세요.'
-    );
-    const remoteUrl = await git(root, 'remote', 'get-url', '--push', '--all', remote);
-    ensure(
-      remoteUrl && !remoteUrl.includes('\n') && !remoteUrl.startsWith('-'),
-      '원격 푸시 주소가 하나인 저장소만 지원합니다.'
-    );
-    ensure(
-      remoteUrl === (await git(root, 'remote', 'get-url', remote)),
-      '조회 주소와 푸시 주소가 다릅니다. 같은 원격 저장소를 사용하세요.'
-    );
-    const head = await git(root, 'rev-parse', 'HEAD');
-    const token = digest(
-      JSON.stringify([root, workspace, relative, branch, head, remote, remoteUrl, prev ? digest(prev) : null])
-    );
-    return { workspace, root, file, relative, branch, remote, ref, head, token, exists: !!prev, prev, dir };
+      file = join(dir, filename),
+      relative = 'AgentGoals/' + filename;
+    const prev = await readTarget(dir, file);
+    const index = await indexState(root, relative, row.kind);
+    const token = digest(JSON.stringify([root, workspace, relative, prev && digest(prev), index]));
+    return {
+      workspace,
+      root,
+      dir,
+      file,
+      relative,
+      kind: row.kind,
+      prev,
+      index,
+      token,
+      exists: !!prev || !!index.staged
+    };
   }
   async function prepare(input) {
-    const { workspace, file, branch, remote, token, exists } = await inspect(input);
-    return { workspace, file, branch, remote, token, exists };
+    const { workspace, file, token, exists, index } = await inspect(input);
+    return {
+      workspace,
+      file,
+      token,
+      exists,
+      staged: !!index.staged,
+      warning: index.warning || '',
+      stageOnly: true
+    };
   }
   async function save(input) {
     const { workspace } = input;
     ensure(
       input.confirmed === true && !active.has(workspace),
-      '프로젝트 저장을 먼저 확인하세요. 다른 저장이 진행 중일 수 있습니다.'
+      '저장을 먼저 확인하세요. 다른 저장이 진행 중일 수 있습니다.'
     );
     active.add(workspace);
     try {
-      const { root, file, dir, relative, branch, remote, ref, head, token, prev } = await inspect(input);
-      ensure(token === input.token, '저장 대상이나 파일이 변경되었습니다. 다시 확인하세요.');
-      const data = serialize(input.data, workspace);
-      const text = JSON.stringify(data, null, 2) + '\n';
-      const g = (...args) => git(root, ...args);
-      // A Ctrl+S in the editor may have saved the same document in compact JSON.
-      let same = false,
-        upgrade = false;
-      if (prev) {
-        try {
-          const previous = JSON.parse(prev.toString('utf8'));
-          same = JSON.stringify(previous, null, 2) + '\n' === text;
-          upgrade = !same && matchesLegacy(previous, data);
-        } catch {
-          /* The normal dirty-file check will protect a manual edit. */
-        }
-      }
-      const subject = 'Save Goal ' + relative;
-      const upstream = (await g('ls-remote', '--exit-code', '--heads', remote, ref)).split(/\s/)[0];
-      let commit;
-      if (upstream !== head) {
-        // Retrying a failed push is safe only for an exact one-file, one-parent save.
-        ensure(
-          same &&
-            (await g('show', '-s', '--format=%P', head)) === upstream &&
-            (await g('show', '-s', '--format=%s', head)) === subject &&
-            (await g('diff', '--name-only', '--no-renames', upstream, head)) ===
-              (await g('ls-files', '--error-unmatch', '--', relative)) &&
-            !(await g('status', '--porcelain', '--', relative)),
-          '원격과 로컬 커밋이 다릅니다. 기존 커밋을 함께 푸시하지 않도록 중단했습니다. 먼저 동기화하세요.'
-        );
-        commit = head;
-      } else {
-        const dirty = await g('status', '--porcelain', '--untracked-files=all', '--', relative);
-        if (same && !dirty) return { unchanged: true, file, branch, commit: head };
-        ensure(
-          !dirty || same || upgrade,
-          '이 파일에 별도 변경이 있습니다. 다른 이름을 사용하거나 먼저 기존 변경을 정리하세요.'
-        );
-        if (dirty && (await g('diff', '--cached', '--name-only', '--', relative)))
-          ensure(
-            !upgrade && !(await g('diff', '--name-only', '--', relative)),
-            'Goal 파일의 스테이징 내용이 다릅니다. 먼저 변경을 정리하세요.'
-          );
-        ensure(
-          !prev || (await g('ls-files', '--', relative)),
-          '같은 이름의 미추적 파일이 있습니다. 다른 이름을 사용하세요.'
-        );
-        if (!same) {
-          if (!(await stat(dir))) await mkdir(dir);
-          ensure((await realpath(dir)) === dir, '프로젝트 경로가 변경되었습니다.');
-          const tmp = join(dir, '.' + randomUUID() + '.tmp');
-          await writeFile(tmp, text, { flag: 'wx' });
-          try {
-            const now = await stat(file);
-            ensure(
-              prev ? now?.isFile() && prev.equals(await readFile(file)) : !now,
-              '저장 중 파일이 변경되었습니다.'
-            );
-            await rename(tmp, file);
-          } catch (e) {
-            await unlink(tmp).catch(() => {});
-            throw e;
-          }
-        }
-        await g('add', '--', relative);
-        ensure(
-          (await g('rev-parse', 'HEAD')) === head && (await g('branch', '--show-current')) === branch,
-          '저장 도중 브랜치가 바뀌었습니다.'
-        );
-        if (!(await g('diff', '--cached', '--name-only', '--', relative)))
-          return { unchanged: true, file, branch, commit: head };
-        await g('commit', '--only', '-m', subject, '--', relative);
-        commit = await g('rev-parse', 'HEAD');
-        ensure(
-          (await g('show', '-s', '--format=%P', commit)) === head &&
-            (await g('diff', '--name-only', '--no-renames', head, commit)) ===
-              (await g('ls-files', '--error-unmatch', '--', relative)),
-          '예상하지 않은 커밋입니다. 푸시하지 않았습니다.'
-        );
-      }
-      try {
-        await g('push', '--no-follow-tags', '--recurse-submodules=no', remote, commit + ':' + ref);
-        ensure((await g('ls-remote', '--heads', remote, ref)).split(/\s/)[0] === commit, 'remote');
-      } catch {
-        throw Error(
-          '로컬 커밋 ' +
-            commit.slice(0, 8) +
-            ' 완료 · 원격 반영을 확인하지 못했습니다. 같은 내용으로 다시 저장하면 확인 후 푸시합니다.'
-        );
-      }
-      return { file, commit, branch, remote };
+      const target = await inspect(input);
+      ensure(
+        target.token === input.token,
+        '저장 대상이나 파일 또는 스테이징 내용이 변경되었습니다. 다시 확인하세요.'
+      );
+      ensure(!target.exists || input.overwrite === true, '기존 파일을 덮어쓸지 확인하세요.');
+      const bytes = Buffer.from(JSON.stringify(serialize(input.data, workspace), null, 2) + '\n');
+      ensure(bytes.length < maxBytes, 'Goal 파일은 4MB 미만으로 저장하세요.');
+      const unchanged = !!target.prev?.equals(bytes);
+      if (!unchanged) await writeGoal(target, bytes);
+      // A failed Git operation never rolls back a successful local save.
+      const result = await stageGoal(target, bytes);
+      return { file: target.file, saved: true, unchanged, ...result };
     } finally {
       active.delete(workspace);
     }

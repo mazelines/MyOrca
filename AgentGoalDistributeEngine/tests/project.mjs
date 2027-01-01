@@ -1,6 +1,6 @@
 // A disposable repository pair isolates real Git operations from the user's projects.
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, symlink, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -21,7 +21,12 @@ const saver = projectSaver(async () => [{ workspace, root, kind: 'git' }]);
 const data = Flow.preset(0);
 data.goal = '결제 재시도 중복 방지';
 const input = { workspace, name: '기능 개발', data, confirmed: true };
-const run = async () => saver.save({ ...input, ...(await saver.prepare(input)) });
+const relative = 'AgentGoals/기능 개발.agoal';
+const draft = () => ({ version: 2, base: data, trees: [], pins: [workspace], workspace });
+async function save(request = input, overwrite = false) {
+  const { token } = await saver.prepare(request);
+  return saver.save({ ...request, token, overwrite });
+}
 try {
   git(scratch, 'init', '--bare', '--initial-branch=main', remote);
   git(scratch, 'init', '--initial-branch=main', root);
@@ -30,9 +35,33 @@ try {
   g('config', 'commit.gpgSign', 'false');
   g('config', 'core.hooksPath', join(scratch, 'no-hooks'));
   g('config', 'core.autocrlf', 'false');
-  g('commit', '--allow-empty', '-m', 'Initial');
+  for (const name of ['../outside', 'a/b', 'CON', 'NUL.txt', '', 'x'.repeat(81)])
+    await assert.rejects(saver.prepare({ ...input, name }), /파일 이름/);
+  await assert.rejects(saver.prepare({ ...input, workspace: 'unregistered' }));
+  const fresh = await saver.prepare(input);
+  assert.equal(fresh.exists, false);
+  assert.equal(fresh.stageOnly, true);
+  await assert.rejects(saver.save({ ...input, token: fresh.token, confirmed: false }), /확인/);
+  await assert.rejects(readFile(fresh.file), { code: 'ENOENT' });
+
+  // No branch history, upstream or remote. Even the first commit must belong to the user.
+  const first = await save();
+  assert.equal(first.saved, true);
+  assert.equal(first.staged, true);
+  assert.equal(g('remote'), '');
+  assert.equal(g('rev-list', '--all'), '');
+  assert.deepEqual(JSON.parse(g('show', ':' + relative)), draft());
+  assert.deepEqual(JSON.parse(await readFile(first.file, 'utf8')), draft());
+  await assert.rejects(save(), /덮어쓸지/);
+  assert.equal((await save(input, true)).unchanged, true);
+  g('commit', '-m', 'User initial commit');
+  assert.equal((await save(input, true)).staged, false);
   g('remote', 'add', 'origin', remote);
   g('push', '-u', 'origin', 'main');
+  const published = git(remote, 'rev-parse', 'main');
+  g('commit', '--allow-empty', '-m', 'Unpublished user work');
+  const head = g('rev-parse', 'HEAD');
+  assert.notEqual(head, published);
   await writeFile(join(root, 'keep.txt'), 'staged contents');
   g('add', 'keep.txt');
   const staged = g('ls-files', '--stage', 'keep.txt');
@@ -40,79 +69,110 @@ try {
   const check = () => {
     assert.equal(g('ls-files', '--stage', 'keep.txt'), staged);
     assert.equal(g('status', '--porcelain', '--', 'keep.txt'), 'AM keep.txt');
-    assert.equal(g('rev-parse', 'HEAD'), git(remote, 'rev-parse', 'refs/heads/main'));
-    assert.equal(
-      g('-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD^', 'HEAD'),
-      'AgentGoals/기능 개발.agoal'
-    );
+    assert.equal(g('rev-parse', 'HEAD'), head);
+    assert.equal(git(remote, 'rev-parse', 'main'), published);
   };
-  await assert.rejects(saver.prepare({ ...input, name: '../outside' }));
-  await assert.rejects(saver.prepare({ ...input, workspace: 'unregistered' }));
-  g('remote', 'set-url', '--push', 'origin', join(scratch, 'other.git'));
-  await assert.rejects(saver.prepare(input), /푸시 주소/);
-  g('config', '--unset', 'remote.origin.pushurl');
-  const first = await run();
+
+  data.goal = '아직 푸시하지 않은 작업';
+  const previous = await saver.prepare(input);
+  const result = await save(input, true);
+  assert(result.saved && result.staged);
+  assert.equal((await saver.prepare(input)).staged, true);
+  assert.deepEqual(JSON.parse(g('show', ':' + relative)), draft());
+  assert.deepEqual(g('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only').split('\n'), [
+    relative,
+    'keep.txt'
+  ]);
+  await assert.rejects(saver.save({ ...input, token: previous.token, overwrite: true }), /변경/);
   check();
-  const draft = () => ({ version: 2, base: data, trees: [], pins: [workspace], workspace });
-  assert.deepEqual(JSON.parse(await readFile(first.file, 'utf8')), draft());
-  assert.equal((await run()).unchanged, true);
+
+  // Protect both sides of a partially staged edit, including changes after the prompt.
   const old = await saver.prepare(input);
-  data.goal = '갱신';
-  await run();
-  check();
-  await assert.rejects(saver.save({ ...input, ...old }), /변경/);
-  data.goal = '문서 편집기에서 저장';
-  await writeFile(first.file, JSON.stringify(data) + '\n');
-  g('add', '--', first.file);
-  await assert.rejects(run(), /스테이징/);
-  g('restore', '--staged', '--', first.file);
-  await run();
-  check();
-  assert.deepEqual(JSON.parse(await readFile(first.file, 'utf8')), draft());
-  data.goal = '등록된 초안 저장';
-  await writeFile(first.file, JSON.stringify(draft()) + '\n');
-  await run();
-  check();
-  assert.equal((await run()).unchanged, true);
-  const original = await readFile(first.file);
-  for (const changed of [
-    { ...data, note: 'user edit' },
-    { ...draft(), pins: [], workspace: '' }
-  ]) {
-    const contents = JSON.stringify(changed);
-    await writeFile(first.file, contents);
-    await assert.rejects(run(), /별도 변경/);
-    assert.equal(await readFile(first.file, 'utf8'), contents);
-  }
   await writeFile(first.file, 'manual edit');
-  await assert.rejects(run(), /별도 변경/);
-  assert.equal(await readFile(first.file, 'utf8'), 'manual edit');
-  await writeFile(first.file, original);
-  const tree = { key: 'one:' + 'b'.repeat(24), workspace, name: '리뷰', flow: Flow.preset(2) };
-  input.data = { version: 2, base: data, trees: [tree] };
-  await writeFile(first.file, JSON.stringify(input.data));
-  await run();
+  await assert.rejects(saver.save({ ...input, token: old.token, overwrite: true }), /변경/);
+  const beforeStage = await saver.prepare(input);
+  g('add', '--', relative);
+  await assert.rejects(saver.save({ ...input, token: beforeStage.token, overwrite: true }), /변경/);
+  await writeFile(first.file, 'another edit');
+  await assert.rejects(save(), /덮어쓸지/);
+  assert.equal(g('show', ':' + relative), 'manual edit');
+  assert.equal(await readFile(first.file, 'utf8'), 'another edit');
+  const alt = { ...input, name: '다른 이름' };
+  const copy = await save(alt);
+  assert(copy.saved && copy.staged);
+  assert.deepEqual(JSON.parse(g('show', ':AgentGoals/다른 이름.agoal')), draft());
+  assert.equal(g('show', ':' + relative), 'manual edit');
+  assert.equal(await readFile(first.file, 'utf8'), 'another edit');
+  assert((await save(input, true)).staged);
+  assert.deepEqual(JSON.parse(g('show', ':' + relative)), draft());
   check();
-  const scoped = { ...draft(), trees: [tree] };
-  assert.deepEqual(JSON.parse(await readFile(first.file, 'utf8')), scoped);
+
+  // A previously untracked file, or one that appeared after preparation, also needs consent.
+  const vacant = { ...input, name: 'untracked' };
+  const prompt = await saver.prepare(vacant);
+  await writeFile(prompt.file, 'external contents');
+  await assert.rejects(saver.save({ ...vacant, token: prompt.token, overwrite: false }), /변경/);
+  await assert.rejects(save(vacant), /덮어쓸지/);
+  assert.equal(await readFile(prompt.file, 'utf8'), 'external contents');
+  assert((await save(vacant, true)).staged);
+
+  const tree = { key: 'one:' + 'b'.repeat(24), workspace, name: '리뷰', flow: Flow.preset(2) };
   const other = 'd'.repeat(24);
-  input.data = { ...input.data, pins: [other], workspace: other, keys: ['session'], allowPush: true };
-  assert.equal((await run()).unchanged, true);
-  assert.deepEqual(JSON.parse(g('show', 'HEAD:AgentGoals/기능 개발.agoal')), scoped);
-  input.data.trees.push({ ...tree, key: 'workspace:' + other });
-  await assert.rejects(run(), /프로젝트가 일치하지/);
-  input.data.trees.pop();
-  input.data.trees.push({ ...tree, key: 'one:' + 'c'.repeat(24), workspace: 'd'.repeat(24) });
-  await assert.rejects(run(), /프로젝트가 일치하지/);
-  input.data.trees.pop();
-  g('commit', '--allow-empty', '--only', '-m', 'Local work');
-  const before = git(remote, 'rev-parse', 'main');
-  data.goal = '세 번째 작업';
-  await assert.rejects(run(), /동기화/);
-  assert.equal(git(remote, 'rev-parse', 'main'), before);
-  assert.equal(g('ls-files', '--stage', 'keep.txt'), staged);
+  input.data = {
+    version: 2,
+    base: data,
+    trees: [tree],
+    pins: [other],
+    workspace: other,
+    keys: ['session'],
+    allowPush: true
+  };
+  g('remote', 'set-url', 'origin', join(scratch, 'missing.git'));
+  const scoped = { ...draft(), trees: [tree] };
+  assert((await save(input, true)).staged);
+  assert.deepEqual(JSON.parse(g('show', ':' + relative)), scoped);
+  for (const bad of [
+    { ...tree, key: 'workspace:' + other },
+    { ...tree, workspace: other, key: 'one:' + 'c'.repeat(24) }
+  ]) {
+    input.data.trees.push(bad);
+    await assert.rejects(save(input, true), /프로젝트가 일치하지/);
+    input.data.trees.pop();
+  }
+  assert.deepEqual(JSON.parse(await readFile(first.file, 'utf8')), scoped);
+
+  // Failure to stage must leave the file on disk and allow a retry without any edits.
+  await writeFile(join(root, '.gitignore'), 'AgentGoals/ignored.agoal\n');
+  const ignored = await save({ ...input, name: 'ignored' });
+  assert(ignored.saved && !ignored.staged && ignored.warning);
+  assert.deepEqual(JSON.parse(await readFile(ignored.file, 'utf8')), scoped);
+  assert.equal(g('ls-files', '--', 'AgentGoals/ignored.agoal'), '');
+  const lock = join(root, '.git', 'index.lock');
+  await writeFile(lock, '', { flag: 'wx' });
+  let locked;
+  try {
+    locked = await save({ ...input, name: 'locked' });
+    assert(locked.saved && !locked.staged && locked.warning);
+    assert.deepEqual(JSON.parse(await readFile(locked.file, 'utf8')), scoped);
+  } finally {
+    await unlink(lock);
+  }
+  const retry = await save({ ...input, name: 'locked' }, true);
+  assert(retry.saved && retry.staged && retry.unchanged);
+  check();
+
+  const folder = join(scratch, 'local');
+  await mkdir(folder);
+  const local = projectSaver(async () => [{ workspace, root: folder, kind: 'folder' }]);
+  await symlink(root, join(folder, 'AgentGoals'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(local.prepare(input), /실제 프로젝트/);
+  await unlink(join(folder, 'AgentGoals'));
+  const plain = await local.save({ ...input, ...(await local.prepare(input)) });
+  assert(plain.saved && !plain.staged && plain.warning);
+  assert.deepEqual(JSON.parse(await readFile(plain.file, 'utf8')), scoped);
+  check();
   console.log(
-    'Git: scoped drafts and trees, legacy upgrades, isolated push, unchanged save, index/worktree and conflict guards OK'
+    'Project: local save, only Goal staged, no commit or push, overwrite, save as, cancel, conflicts and retry OK'
   );
 } finally {
   await rm(scratch, { recursive: true, force: true });

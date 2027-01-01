@@ -77,6 +77,7 @@ test('project pins survive save and replacement without inheriting recipients or
   const data = { ...Flow.projectDocument(example(), [], b), pins: [a, b, a] };
   doc.change(JSON.stringify(data));
   await host.flush();
+  assert(host.text !== undefined);
   const stored = JSON.parse(host.text);
   assert.deepEqual(Flow.registration({ ...stored, keys: ['forged'], allowPush: true }, oldView), {
     pins: [a, b],

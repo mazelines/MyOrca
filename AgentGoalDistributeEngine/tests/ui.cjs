@@ -162,6 +162,55 @@ async function testSelection(page, { loc, click, file, size, drag, snap }) {
   console.log('UI: Ctrl selection, marquee, group move, routing, cancellation and undo/redo OK');
 }
 
+async function testSaveChoices(page, { loc, click }) {
+  const count = () => page.evaluate(() => window.saveCalls || 0);
+  const before = await count();
+  await click('#export');
+  await loc('#saveAs').waitFor();
+  assert.match(await loc('#saveNotice').innerText(), /스테이징 내용/);
+  assert.equal(await loc('#saveConfirm').innerText(), '덮어쓰기');
+  assert.equal(await loc('#saveCancel').innerText(), '저장 안 함');
+  await click('#saveCancel');
+  assert.equal(await count(), before);
+  await click('#export');
+  await click('#saveAs');
+  assert(await loc('#saveName').evaluate((el) => el === document.activeElement));
+  assert(await loc('#saveConfirm').isDisabled());
+  await loc('#saveName').fill('workflow');
+  await loc('#saveAs').waitFor();
+  assert.equal(await loc('#saveConfirm').innerText(), '덮어쓰기');
+  await loc('#saveName').fill('새 이름.agoal');
+  assert(await loc('#saveConfirm').isDisabled());
+  await page.waitForFunction(() => !document.querySelector('#saveConfirm').disabled);
+  assert.equal(await loc('#saveConfirm').innerText(), '저장');
+  assert(await loc('#saveAs').isHidden());
+  assert.match(await loc('#savePath').innerText(), /새 이름\.agoal$/);
+  assert.equal(await count(), before);
+  await page.evaluate(() => (window.nextSave = { error: '파일이 변경되었습니다.' }));
+  await click('#saveConfirm');
+  assert.equal(await loc('#saveConfirm').innerText(), '다시 확인');
+  await click('#saveConfirm');
+  assert.equal(await count(), before + 1);
+  await page.evaluate(() => (window.nextSave = { saved: true, staged: false, warning: 'Git 잠금' }));
+  await click('#saveConfirm');
+  assert.equal(await count(), before + 2);
+  const request = await page.evaluate(() => window.savedRequest);
+  assert.equal(request.name, '새 이름');
+  assert.equal(request.overwrite, false);
+  assert.equal(request.token, 'checked:새 이름');
+  assert.match(await loc('#saveResult').innerText(), /파일 저장 완료[\s\S]*Git 잠금/);
+  assert(await loc('#saveConfirm').isHidden());
+  await click('#saveCancel');
+  await page.evaluate(() => (window.legacyWorker = true));
+  await click('#export');
+  assert.match(await loc('#savePath').innerText(), /업데이트/);
+  assert(await loc('#saveConfirm').isDisabled());
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => (window.legacyWorker = false));
+  assert.equal(await count(), before + 2);
+  console.log('UI: overwrite prompt, cancel, save as, collision, staging warning and legacy worker guard OK');
+}
+
 async function testReopen(page, { loc, click }) {
   const a = 'a'.repeat(24),
     b = 'd'.repeat(24);
@@ -198,6 +247,7 @@ async function testReopen(page, { loc, click }) {
   await click('#saveConfirm');
   assert.deepEqual(await page.evaluate(() => window.savedRequest.data), { ...open, pins: [b] });
   await click('#saveDialog .dialogActions .close');
+  await testSaveChoices(page, { loc, click });
   await click('.projectItem:first-child .projectRow');
   assert.deepEqual(await file(), { ...open, workspace: a });
   await click('.projectItem:last-child .square');
@@ -308,14 +358,18 @@ async function run() {
             if (name === 'projects.search') return { projects: [{ workspace, project, root: 'D:/demo' }] };
             if (name === 'project.prepare')
               return {
-                token: 'abc',
-                file: 'D:/demo/AgentGoals/workflow.agoal',
-                branch: 'main',
-                remote: 'origin'
+                token: 'checked:' + input.name,
+                file: 'D:/demo/AgentGoals/' + input.name + '.agoal',
+                stageOnly: !window.legacyWorker,
+                exists: input.name === 'workflow',
+                staged: input.name === 'workflow'
               };
             if (name === 'project.save') {
               window.savedRequest = input;
-              return { commit: '0123456789' };
+              window.saveCalls = (window.saveCalls || 0) + 1;
+              const result = window.nextSave || { saved: true, staged: true };
+              window.nextSave = null;
+              return result;
             }
             if (name === 'sessions')
               return {
@@ -486,7 +540,10 @@ async function run() {
     await click('.sessionRow:first-child');
     await click('#export');
     await click('#saveConfirm');
-    await page.waitForFunction(() => document.querySelector('#saveResult').textContent.includes('01234567'));
+    await page.waitForFunction(() =>
+      document.querySelector('#saveResult').textContent.includes('스테이징 완료')
+    );
+    assert.equal(await page.evaluate(() => window.savedRequest.overwrite), true);
     assert.equal(await page.evaluate(() => window.savedRequest.data.trees.length), 3);
     assert.deepEqual(await page.evaluate(() => window.savedRequest.data.base), await file());
     await click('#saveDialog .dialogActions .close');

@@ -163,15 +163,12 @@ export function dispatcher(run = cli) {
       (p) => p.workspace === chosen && projects.some((row) => row.workspace === chosen)
     );
     // Project registration and project saves still work when the chat CLI is unavailable.
-    const result = { sessions: [], projects, matched };
-    if (selected) {
-      try {
-        result.sessions = await projectSessions(selected);
-      } catch {
-        result.sessionsUnavailable = true;
-      }
+    if (!selected) return { sessions: [], projects, matched };
+    try {
+      return { sessions: await projectSessions(selected), projects, matched };
+    } catch {
+      return { sessions: [], projects, matched, sessionsUnavailable: true };
     }
-    return result;
   }
   async function deliver(current, text) {
     try {
