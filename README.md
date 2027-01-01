@@ -4,7 +4,7 @@ Orca에서 에이전트에게 작업을 맡기고, 봇의 진행 상황을 확�
 
 | 하고 싶은 일 | 플러그인과 사용 예시 | 배포 버전 | 최소 Orca |
 | --- | --- | --- | --- |
-| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.1.3` | `1.4.328` |
+| 프로젝트별로 열린 세션을 골라 작업 순서와 목표 전달하기 | [Agent Goal Designer](#agentgoaldistributeengine) | `0.1.4` | `1.4.328` |
 | 여러 봇이 주고받은 요청과 막힌 작업 찾기 | [OrcaBotsDoingGraph](#orcabotsdoinggraph) | `0.4.1` | `1.4.325` |
 | 레이어·색상·구도를 편집하고 원본과 비교하기 | [ImageSmartEditor](#imagesmarteditor) | `0.1.5` | `1.4.291` |
 | 로컬 NVIDIA GPU로 이미지를 2배 확대하기 | [UpscaleCanva](#upscalecanva) | `0.7.1` | `1.4.291` |
@@ -106,7 +106,7 @@ orca plugin install .\UnrealCodeGraph --json
 
 ![Agent Goal Designer에서 예제 프로젝트의 개발 세션을 선택하고 테스트와 코드 리뷰를 연결한 화면](./AgentGoalDistributeEngine/assets/routing.png)
 
-**Ctrl+S**는 현재 문서를 저장합니다. **프로젝트에 저장**에서 브랜치와 경로를 확인한 뒤 **저장 · 커밋 · 푸시**를 누르면 Goal 파일만 별도로 Git에 반영합니다. 기본 경로는 `AgentGoals/workflow.agoal`입니다. [노드 8종과 저장 동작 자세히 보기](./AgentGoalDistributeEngine/README.md)
+**Ctrl+S**로 등록한 프로젝트 목록과 현재 선택한 프로젝트를 문서에 함께 저장합니다. 파일을 다시 열면 프로젝트가 복원되고, 수신 세션은 직접 선택합니다. **프로젝트에 저장**에서 브랜치와 경로를 확인한 뒤 **저장 · 커밋 · 푸시**를 누르면 Goal 파일만 별도로 Git에 반영합니다. 기본 경로는 `AgentGoals/workflow.agoal`입니다. [노드 8종과 저장 동작 자세히 보기](./AgentGoalDistributeEngine/README.md)
 
 ### OrcaBotsDoingGraph
 
